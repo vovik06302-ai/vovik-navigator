@@ -67,12 +67,19 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
+          GRADLE_ARGS="-PGITHUB_REPO_SLUG=${GITHUB_REPOSITORY}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            GRADLE_ARGS="${GRADLE_ARGS} -PAPP_VERSION_NAME=${TAG_VER}"
+          fi
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --stacktrace
+            ./gradlew :app:assembleDebug ${GRADLE_ARGS} --stacktrace
           else
-            gradle :app:assembleDebug --stacktrace
+            gradle :app:assembleDebug ${GRADLE_ARGS} --stacktrace
           fi
 
       - name: Upload APK artifact

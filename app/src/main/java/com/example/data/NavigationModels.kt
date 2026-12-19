@@ -193,8 +193,30 @@ sealed interface UpdateCheckState {
         val releaseNotes: String,
         val releaseUrl: String,
         val publishedAt: String,
+        val apkDownloadUrl: String? = null,
+        val apkFileName: String? = null,
+        val apkSizeBytes: Long? = null,
     ) : UpdateCheckState
     data class Error(val message: String) : UpdateCheckState
+}
+
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+    data class Downloading(
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val fileName: String,
+        val downloadId: Long,
+    ) : UpdateDownloadState
+    data class Completed(
+        val fileName: String,
+        val releaseUrl: String,
+    ) : UpdateDownloadState
+    data class Failed(
+        val message: String,
+        val releaseUrl: String,
+    ) : UpdateDownloadState
 }
 
 enum class RoadEventType(

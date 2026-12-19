@@ -5,7 +5,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -19,7 +18,6 @@ data class NavigatorSettings(
     val darkMapEnabled: Boolean = true,
     val showTrafficCars: Boolean = true,
     val autoSignScanEnabled: Boolean = false,
-    val githubRepoSlug: String = "",
 )
 
 class SettingsStore(private val context: Context) {
@@ -28,7 +26,6 @@ class SettingsStore(private val context: Context) {
         val DARK_MAP = booleanPreferencesKey("dark_map_enabled")
         val SHOW_TRAFFIC_CARS = booleanPreferencesKey("show_traffic_cars")
         val AUTO_SIGN_SCAN = booleanPreferencesKey("auto_sign_scan_enabled")
-        val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
     }
 
     val settingsFlow: Flow<NavigatorSettings> = context.navigatorDataStore.data.map { prefs ->
@@ -37,7 +34,6 @@ class SettingsStore(private val context: Context) {
             darkMapEnabled = prefs[Keys.DARK_MAP] ?: true,
             showTrafficCars = prefs[Keys.SHOW_TRAFFIC_CARS] ?: true,
             autoSignScanEnabled = prefs[Keys.AUTO_SIGN_SCAN] ?: false,
-            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
         )
     }
 
@@ -55,9 +51,5 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoSignScan(enabled: Boolean) {
         context.navigatorDataStore.edit { it[Keys.AUTO_SIGN_SCAN] = enabled }
-    }
-
-    suspend fun setGitHubRepoSlug(slug: String) {
-        context.navigatorDataStore.edit { it[Keys.GITHUB_REPO_SLUG] = slug.trim() }
     }
 }

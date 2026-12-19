@@ -30,6 +30,7 @@ import com.example.data.TrafficLightColor
 import com.example.data.TrafficSegment
 import com.example.data.TrafficSeverity
 import com.example.data.UpdateCheckState
+import com.example.data.UpdateDownloadState
 import com.example.sensors.DeviceOrientation
 import com.example.sensors.DeviceOrientationTracker
 import com.example.sensors.LocationTracker
@@ -90,6 +91,10 @@ data class NavigatorUiState(
     val activeRoadEventAlert: RoadEventAlert? = null,
     val mapCenterPosition: LatLngPoint = LatLngPoint(55.7578, 37.6156),
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
+    val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val isUpdateBannerDismissed: Boolean = false,
+    val isAutoUpdateConfigured: Boolean = false,
+    val configuredRepoSlug: String = "",
     val recenterTrigger: Int = 0,
     val fitRouteTrigger: Int = 0,
 ) {
@@ -111,7 +116,11 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
     private val voiceAlerts = VoiceAlertManager(application)
 
     private val _uiState = MutableStateFlow(
-        NavigatorUiState(presets = routingRepo.presets)
+        NavigatorUiState(
+            presets = routingRepo.presets,
+            isAutoUpdateConfigured = updateRepo.isAutoCheckConfigured,
+            configuredRepoSlug = updateRepo.configuredRepoSlug,
+        )
     )
     val uiState: StateFlow<NavigatorUiState> = _uiState.asStateFlow()
 
@@ -121,6 +130,7 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var carAnimJob: Job? = null
     private var gpsJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var alertDismissJob: Job? = null
     private var trafficLightDismissJob: Job? = null
     private var lastJamAnnouncementSegId: String? = null
@@ -137,6 +147,9 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         observeOrientation()
         startTrafficCarAnimation()
         loadPresetRoute(routingRepo.presets.first())
+        if (updateRepo.isAutoCheckConfigured) {
+            checkGitHubUpdate(silent = true)
+        }
     }
 
     private fun observeUserRoadEvents() {
@@ -652,16 +665,42 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun checkGitHubUpdate(rawRepoInput: String) {
+    fun checkGitHubUpdate(silent: Boolean = false) {
+        if (!updateRepo.isAutoCheckConfigured) return
         viewModelScope.launch {
-            val normalized = updateRepo.normalizeRepoSlug(rawRepoInput)
-            if (normalized != null) {
-                settingsStore.setGitHubRepoSlug(normalized)
+            if (!silent) {
+                _uiState.update { it.copy(updateCheckState = UpdateCheckState.Checking) }
             }
-            _uiState.update { it.copy(updateCheckState = UpdateCheckState.Checking) }
-            val result = updateRepo.checkLatestRelease(rawRepoInput)
-            _uiState.update { it.copy(updateCheckState = result) }
+            val result = updateRepo.checkLatestRelease()
+            _uiState.update { state ->
+                val isNewAlert = result is UpdateCheckState.UpdateAvailable
+                // On silent startup check, ignore transient network errors so user isn't bothered
+                val nextCheckState = if (silent && result is UpdateCheckState.Error) {
+                    state.updateCheckState
+                } else {
+                    result
+                }
+                state.copy(
+                    updateCheckState = nextCheckState,
+                    isUpdateBannerDismissed = if (isNewAlert && !silent) false else state.isUpdateBannerDismissed,
+                )
+            }
         }
+    }
+
+    fun startUpdateDownload() {
+        val available = _uiState.value.updateCheckState as? UpdateCheckState.UpdateAvailable ?: return
+        if (_uiState.value.updateDownloadState is UpdateDownloadState.Downloading) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            updateRepo.downloadApkWithProgress(getApplication(), available).collect { dlState ->
+                _uiState.update { it.copy(updateDownloadState = dlState) }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(isUpdateBannerDismissed = true) }
     }
 
     fun toggleVoiceAlerts() {
@@ -692,6 +731,7 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
         carAnimJob?.cancel()
         gpsJob?.cancel()
+        updateDownloadJob?.cancel()
         alertDismissJob?.cancel()
         trafficLightDismissJob?.cancel()
         orientationTracker.stop()

@@ -17,7 +17,17 @@ android {
     minSdk = 24
     targetSdk = 37
     versionCode = 1
-    versionName = "1.0"
+    val ciVersionName = (project.findProperty("APP_VERSION_NAME") as? String)
+      ?.trim()
+      ?.removePrefix("v")
+      ?.removePrefix("V")
+      ?.takeIf { it.isNotBlank() }
+    versionName = ciVersionName ?: "1.0"
+
+    val githubRepoSlug = (System.getenv("GITHUB_REPOSITORY")
+      ?: project.findProperty("GITHUB_REPO_SLUG") as? String
+      ?: "").trim().replace("\"", "")
+    buildConfigField("String", "GITHUB_REPO_SLUG", "\"$githubRepoSlug\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -5,12 +5,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Map
@@ -43,8 +53,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.UpdateCheckState
 import com.example.data.configureAppCheck
 import com.example.ui.NavigatorViewModel
+import com.example.ui.components.UpdateNotificationBanner
 import com.example.ui.screens.ArCameraScreen
 import com.example.ui.screens.MapScreen
 import com.example.ui.screens.SignsJournalScreen
@@ -146,11 +158,12 @@ private fun NavigatorAppShell(
                         modifier = Modifier.testTag(tab.testTag),
                         icon = {
                             val alertsCount = state.signHistory.size + state.trafficLightHistory.size
-                            if (tab.route == NavRoutes.SIGNS && alertsCount > 0) {
+                            val hasUpdate = state.updateCheckState is UpdateCheckState.UpdateAvailable
+                            if (tab.route == NavRoutes.SIGNS && (alertsCount > 0 || hasUpdate)) {
                                 BadgedBox(
                                     badge = {
                                         Badge(containerColor = RouteCyan, contentColor = CockpitVoid) {
-                                            Text(alertsCount.coerceAtMost(99).toString())
+                                            Text(if (hasUpdate) "!" else alertsCount.coerceAtMost(99).toString())
                                         }
                                     }
                                 ) {
@@ -226,6 +239,28 @@ private fun NavigatorAppShell(
                                 restoreState = true
                             }
                         },
+                    )
+                }
+            }
+
+            // Automatic floating notification banner when a newer release is found on GitHub
+            val availableUpdate = state.updateCheckState as? UpdateCheckState.UpdateAvailable
+            AnimatedVisibility(
+                visible = availableUpdate != null && !state.isUpdateBannerDismissed,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 560.dp)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                availableUpdate?.let { update ->
+                    UpdateNotificationBanner(
+                        update = update,
+                        downloadState = state.updateDownloadState,
+                        onStartDownload = viewModel::startUpdateDownload,
+                        onDismiss = viewModel::dismissUpdateBanner,
                     )
                 }
             }

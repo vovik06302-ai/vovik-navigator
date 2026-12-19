@@ -645,9 +645,12 @@ fun SignsJournalScreen(
             item {
                 Spacer(modifier = Modifier.height(6.dp))
                 GitHubUpdateCard(
-                    savedRepoSlug = state.settings.githubRepoSlug,
+                    isAutoUpdateConfigured = state.isAutoUpdateConfigured,
+                    configuredRepoSlug = state.configuredRepoSlug,
                     updateState = state.updateCheckState,
-                    onCheckUpdate = viewModel::checkGitHubUpdate,
+                    downloadState = state.updateDownloadState,
+                    onCheckUpdate = { viewModel.checkGitHubUpdate(silent = false) },
+                    onStartDownload = viewModel::startUpdateDownload,
                 )
             }
 
