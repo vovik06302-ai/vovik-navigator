@@ -43,7 +43,7 @@ jobs:
             fi
           fi
 
-      - name: Restore or verify google-services.json
+      - name: Restore optional google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -56,8 +56,7 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
             else
-              echo "::error::app/google-services.json is missing! Commit app/google-services.json or add GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secret in GitHub repository settings so FirebaseApp initializes on the phone."
-              exit 1
+              echo "::warning::app/google-services.json not found. APK will build without Firebase config; map, routes, jam cars and AR arrow work, while AI sign/traffic-light recognition requires adding GOOGLE_SERVICES_JSON secret or exporting APK from AI Studio."
             fi
           fi
 
