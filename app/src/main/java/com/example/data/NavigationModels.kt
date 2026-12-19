@@ -196,3 +196,64 @@ sealed interface UpdateCheckState {
     ) : UpdateCheckState
     data class Error(val message: String) : UpdateCheckState
 }
+
+enum class RoadEventType(
+    val titleRu: String,
+    val shortLabelRu: String,
+    val alertPrefixRu: String,
+    val voiceConfirmRu: String,
+    val alertRadiusMeters: Double,
+) {
+    CAMERA(
+        titleRu = "Камера скорости",
+        shortLabelRu = "Камера",
+        alertPrefixRu = "Впереди камера",
+        voiceConfirmRu = "Камера добавлена",
+        alertRadiusMeters = 550.0,
+    ),
+    POLICE(
+        titleRu = "Пост ДПС",
+        shortLabelRu = "Пост ДПС",
+        alertPrefixRu = "Впереди пост ДПС",
+        voiceConfirmRu = "Пост ДПС добавлен",
+        alertRadiusMeters = 600.0,
+    ),
+    DANGER(
+        titleRu = "Опасный участок",
+        shortLabelRu = "Опасно",
+        alertPrefixRu = "Впереди опасный участок",
+        voiceConfirmRu = "Опасный участок отмечен",
+        alertRadiusMeters = 450.0,
+    ),
+    ROAD_WORKS(
+        titleRu = "Дорожные работы",
+        shortLabelRu = "Работы",
+        alertPrefixRu = "Впереди дорожные работы",
+        voiceConfirmRu = "Дорожные работы отмечены",
+        alertRadiusMeters = 500.0,
+    ),
+    ACCIDENT(
+        titleRu = "Авария",
+        shortLabelRu = "Авария",
+        alertPrefixRu = "Впереди авария, снизьте скорость",
+        voiceConfirmRu = "Авария отмечена",
+        alertRadiusMeters = 550.0,
+    ),
+}
+
+@Immutable
+data class RoadEvent(
+    val id: String,
+    val type: RoadEventType,
+    val position: LatLngPoint,
+    val speedLimitKmh: Int? = null,
+    val note: String = "",
+    val isUserReported: Boolean = true,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Immutable
+data class RoadEventAlert(
+    val event: RoadEvent,
+    val distanceMeters: Double,
+)

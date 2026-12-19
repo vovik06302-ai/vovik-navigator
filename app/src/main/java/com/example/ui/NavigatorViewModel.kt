@@ -16,6 +16,10 @@ import com.example.data.ManeuverType
 import com.example.data.NavRoute
 import com.example.data.NavigatorSettings
 import com.example.data.RecognizedSign
+import com.example.data.RoadEvent
+import com.example.data.RoadEventAlert
+import com.example.data.RoadEventType
+import com.example.data.RoadEventsRepository
 import com.example.data.RoadSignAiRepository
 import com.example.data.RouteManeuver
 import com.example.data.RoutePreset
@@ -81,16 +85,24 @@ data class NavigatorUiState(
     val signHistory: List<RecognizedSign> = emptyList(),
     val activeTrafficLight: DetectedTrafficLight? = null,
     val trafficLightHistory: List<DetectedTrafficLight> = emptyList(),
+    val userRoadEvents: List<RoadEvent> = emptyList(),
+    val osmCameras: List<RoadEvent> = emptyList(),
+    val activeRoadEventAlert: RoadEventAlert? = null,
+    val mapCenterPosition: LatLngPoint = LatLngPoint(55.7578, 37.6156),
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
     val recenterTrigger: Int = 0,
     val fitRouteTrigger: Int = 0,
 ) {
+    val allRoadEvents: List<RoadEvent>
+        get() = userRoadEvents + osmCameras
+
     val isOverspeeding: Boolean
         get() = activeSpeedLimitKmh != null && speedKmh > (activeSpeedLimitKmh + 5f)
 }
 
 class NavigatorViewModel(application: Application) : AndroidViewModel(application) {
     private val routingRepo = RoutingRepository()
+    private val roadEventsRepo = RoadEventsRepository(application)
     private val signAiRepo = RoadSignAiRepository(application)
     private val updateRepo = GitHubUpdateRepository()
     private val settingsStore = SettingsStore(application)
@@ -112,15 +124,30 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
     private var alertDismissJob: Job? = null
     private var trafficLightDismissJob: Job? = null
     private var lastJamAnnouncementSegId: String? = null
+    private var lastAnnouncedEventId: String? = null
+    private var lastAnnouncedEventAtMs: Long = 0L
+    private var dismissedEventIds: MutableSet<String> = mutableSetOf()
     private var lastSpokenLightColor: TrafficLightColor = TrafficLightColor.NONE
     private var lastSpokenLightAtMs: Long = 0L
     private var tickCount = 0
 
     init {
         observeSettings()
+        observeUserRoadEvents()
         observeOrientation()
         startTrafficCarAnimation()
         loadPresetRoute(routingRepo.presets.first())
+    }
+
+    private fun observeUserRoadEvents() {
+        viewModelScope.launch {
+            roadEventsRepo.userEventsFlow.collect { events ->
+                _uiState.update { state ->
+                    val updated = state.copy(userRoadEvents = events)
+                    updated.copy(activeRoadEventAlert = computeNearestRoadEventAlert(updated))
+                }
+            }
+        }
     }
 
     private fun observeSettings() {
@@ -179,17 +206,24 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         gpsJob = viewModelScope.launch {
             try {
                 locationTracker.locationUpdates().collect { reading ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        val moved = state.copy(
                             hasGpsFix = true,
                             userPosition = reading.point,
                             speedKmh = reading.speedKmh,
-                            userBearingDeg = if (reading.speedKmh > 3f) reading.bearingDeg else it.userBearingDeg,
+                            userBearingDeg = if (reading.speedKmh > 3f) reading.bearingDeg else state.userBearingDeg,
                         )
+                        if (!moved.isNavigating) {
+                            moved.copy(activeRoadEventAlert = computeNearestRoadEventAlert(moved))
+                        } else {
+                            moved
+                        }
                     }
                     if (_uiState.value.isNavigating) {
                         updateRouteProgressFromPosition(reading.point)
                         maybeSpeakTrafficAlert(_uiState.value.nextJamAhead)
+                    } else if (reading.speedKmh > 5f) {
+                        maybeSpeakRoadEventAlert(_uiState.value.activeRoadEventAlert)
                     }
                 }
             } catch (e: Exception) {
@@ -263,17 +297,31 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
             )
             enrichTelemetry(updated, 0.0, 0)
         }
+
+        // Load real OpenStreetMap speed cameras around this route (non-blocking)
+        viewModelScope.launch {
+            val cameras = roadEventsRepo.fetchOsmSpeedCameras(route.polyline)
+            if (cameras.isNotEmpty()) {
+                _uiState.update { prev ->
+                    val withCams = prev.copy(osmCameras = cameras)
+                    withCams.copy(activeRoadEventAlert = computeNearestRoadEventAlert(withCams))
+                }
+            }
+        }
     }
 
     fun startNavigation() {
         val route = _uiState.value.route ?: return
         lastJamAnnouncementSegId = null
-        _uiState.update {
-            it.copy(
+        lastAnnouncedEventId = null
+        lastAnnouncedEventAtMs = 0L
+        _uiState.update { state ->
+            val started = state.copy(
                 isNavigating = true,
                 isFollowingUser = true,
-                recenterTrigger = it.recenterTrigger + 1,
+                recenterTrigger = state.recenterTrigger + 1,
             )
+            started.copy(activeRoadEventAlert = computeNearestRoadEventAlert(started))
         }
         if (_uiState.value.settings.voiceAlertsEnabled) {
             voiceAlerts.speakAlert("Поехали. Маршрут до ${route.destinationName}, время в пути ${route.estimatedMinutes} минут.")
@@ -294,6 +342,49 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         if (_uiState.value.isFollowingUser) {
             _uiState.update { it.copy(isFollowingUser = false) }
         }
+    }
+
+    fun updateMapCenter(center: LatLngPoint) {
+        _uiState.update { it.copy(mapCenterPosition = center) }
+    }
+
+    fun addRoadEvent(
+        type: RoadEventType,
+        speedLimitKmh: Int?,
+        note: String,
+        useMapCenter: Boolean,
+    ) {
+        val state = _uiState.value
+        val pos = if (useMapCenter) state.mapCenterPosition else state.userPosition
+        viewModelScope.launch {
+            val added = roadEventsRepo.addUserEvent(type, pos, speedLimitKmh, note)
+            dismissedEventIds.remove(added.id)
+            if (_uiState.value.settings.voiceAlertsEnabled) {
+                voiceAlerts.speakAlert(type.voiceConfirmRu, minCooldownMs = 0L)
+            }
+        }
+    }
+
+    fun removeRoadEvent(eventId: String) {
+        viewModelScope.launch {
+            roadEventsRepo.removeUserEvent(eventId)
+            dismissedEventIds.remove(eventId)
+        }
+    }
+
+    fun dismissRoadEventAlert() {
+        val current = _uiState.value.activeRoadEventAlert ?: return
+        dismissedEventIds.add(current.event.id)
+        _uiState.update { it.copy(activeRoadEventAlert = null) }
+    }
+
+    private fun computeNearestRoadEventAlert(state: NavigatorUiState): RoadEventAlert? {
+        val candidates = state.allRoadEvents
+            .filter { it.id !in dismissedEventIds }
+            .map { ev -> RoadEventAlert(ev, GeoUtils.distanceMeters(state.userPosition, ev.position)) }
+            .filter { it.distanceMeters <= it.event.type.alertRadiusMeters }
+            .sortedBy { it.distanceMeters }
+        return candidates.firstOrNull()
     }
 
     fun triggerRecenter() {
@@ -382,6 +473,11 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
             NextJamInfo(seg, distAhead, carsInSeg)
         }
 
+        val nextAlert = computeNearestRoadEventAlert(state)
+        if (state.isNavigating || state.speedKmh > 5f) {
+            maybeSpeakRoadEventAlert(nextAlert)
+        }
+
         return state.copy(
             remainingDistanceMeters = remDist,
             remainingMinutes = remMin,
@@ -389,7 +485,23 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
             distanceToManeuverMeters = distToManeuver,
             currentTrafficSeverity = currentSeverity,
             nextJamAhead = nextJam,
+            activeRoadEventAlert = nextAlert,
         )
+    }
+
+    private fun maybeSpeakRoadEventAlert(alert: RoadEventAlert?) {
+        if (!_uiState.value.settings.voiceAlertsEnabled || alert == null) return
+        val now = System.currentTimeMillis()
+        if (alert.event.id == lastAnnouncedEventId && now - lastAnnouncedEventAtMs < 20_000L) return
+        lastAnnouncedEventId = alert.event.id
+        lastAnnouncedEventAtMs = now
+        val rounded = ((alert.distanceMeters / 50.0).toInt() * 50).coerceAtLeast(50)
+        val phrase = if (alert.event.type == RoadEventType.CAMERA && alert.event.speedLimitKmh != null) {
+            "Внимание! Через $rounded метров камера, ограничение ${alert.event.speedLimitKmh}."
+        } else {
+            "Внимание! Через $rounded метров: ${alert.event.type.alertPrefixRu}."
+        }
+        voiceAlerts.speakAlert(phrase)
     }
 
     private fun computeManeuverTargetBearing(state: NavigatorUiState): Float {

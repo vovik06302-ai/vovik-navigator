@@ -25,6 +25,8 @@ import com.example.data.CarBodyStyle
 import com.example.data.JamCar
 import com.example.data.LatLngPoint
 import com.example.data.NavRoute
+import com.example.data.RoadEvent
+import com.example.data.RoadEventType
 import com.example.data.TrafficSeverity
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -38,6 +40,7 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
     var route: NavRoute? = null
     var alternativeRoutes: List<NavRoute> = emptyList()
     var jamCars: List<JamCar> = emptyList()
+    var roadEvents: List<RoadEvent> = emptyList()
     var showTrafficCars: Boolean = true
     var userPosition: LatLngPoint = LatLngPoint(55.7578, 37.6156)
     var userBearingDeg: Float = 0f
@@ -133,6 +136,22 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
     private val destInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
+    }
+    private val eventHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val eventFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val eventStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+    }
+    private val eventLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
     }
 
     private val tmpPoint = Point()
@@ -310,6 +329,50 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
             }
         }
 
+        // 5b. Speed cameras, ДПС posts, dangerous areas, road works, and accident markers
+        val markerR = (if (isCompactPip) 8.5f else 13.5f) * density
+        eventLabelPaint.textSize = (if (isCompactPip) 7.5f else 10.5f) * density
+        eventStrokePaint.strokeWidth = (if (isCompactPip) 1.5f else 2.4f) * density
+        for (ev in roadEvents) {
+            proj.toPixels(GeoPoint(ev.position.latitude, ev.position.longitude), tmpPoint)
+            val ex = tmpPoint.x.toFloat()
+            val ey = tmpPoint.y.toFloat()
+            if (ex < -40 || ey < -40 || ex > canvas.width + 40 || ey > canvas.height + 40) continue
+
+            val markerColor = when (ev.type) {
+                RoadEventType.CAMERA -> Color.rgb(179, 136, 255)
+                RoadEventType.POLICE -> Color.rgb(26, 115, 232)
+                RoadEventType.DANGER -> Color.rgb(255, 170, 34)
+                RoadEventType.ROAD_WORKS -> Color.rgb(255, 143, 0)
+                RoadEventType.ACCIDENT -> Color.rgb(255, 59, 63)
+            }
+            eventHaloPaint.color = Color.argb(
+                if (ev.isUserReported) 95 else 65,
+                Color.red(markerColor),
+                Color.green(markerColor),
+                Color.blue(markerColor),
+            )
+            eventFillPaint.color = markerColor
+            canvas.drawCircle(ex, ey, markerR * 1.42f, eventHaloPaint)
+            canvas.drawCircle(ex, ey, markerR, eventFillPaint)
+            canvas.drawCircle(ex, ey, markerR, eventStrokePaint)
+
+            val glyph = when (ev.type) {
+                RoadEventType.CAMERA -> ev.speedLimitKmh?.toString() ?: "К"
+                RoadEventType.POLICE -> "ДПС"
+                RoadEventType.DANGER -> "!"
+                RoadEventType.ROAD_WORKS -> "Р"
+                RoadEventType.ACCIDENT -> "ДТП"
+            }
+            eventLabelPaint.textSize = when {
+                glyph.length >= 3 -> markerR * 0.56f
+                glyph.length == 2 -> markerR * 0.72f
+                else -> markerR * 0.92f
+            }
+            val textY = ey - (eventLabelPaint.descent() + eventLabelPaint.ascent()) / 2f
+            canvas.drawText(glyph, ex, textY, eventLabelPaint)
+        }
+
         // 6. User navigation arrow puck
         proj.toPixels(GeoPoint(userPosition.latitude, userPosition.longitude), tmpPoint)
         val puckR = (if (isCompactPip) 11f else 19f) * density
@@ -336,6 +399,7 @@ fun TrafficMapView(
     route: NavRoute?,
     alternativeRoutes: List<NavRoute> = emptyList(),
     jamCars: List<JamCar>,
+    roadEvents: List<RoadEvent> = emptyList(),
     showTrafficCars: Boolean,
     userPosition: LatLngPoint,
     userBearingDeg: Float,
@@ -344,12 +408,14 @@ fun TrafficMapView(
     recenterTrigger: Int,
     fitRouteTrigger: Int = 0,
     onUserPannedMap: () -> Unit = {},
+    onMapCenterChanged: (LatLngPoint) -> Unit = {},
     isCompactPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnUserPanned by rememberUpdatedState(onUserPannedMap)
+    val latestOnCenterChanged by rememberUpdatedState(onMapCenterChanged)
 
     remember {
         val cfg = Configuration.getInstance()
@@ -475,10 +541,16 @@ fun TrafficMapView(
             overlay.route = route
             overlay.alternativeRoutes = alternativeRoutes
             overlay.jamCars = jamCars
+            overlay.roadEvents = roadEvents
             overlay.showTrafficCars = showTrafficCars
             overlay.userPosition = userPosition
             overlay.userBearingDeg = userBearingDeg
             overlay.isCompactPip = isCompactPip
+
+            val center = mv.mapCenter
+            if (!isCompactPip && center != null) {
+                latestOnCenterChanged(LatLngPoint(center.latitude, center.longitude))
+            }
 
             mv.overlayManager.tilesOverlay.setColorFilter(if (darkMap) darkMatrixFilter else null)
             mv.invalidate()

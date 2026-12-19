@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAlert
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
@@ -81,7 +82,9 @@ import com.example.data.GeoUtils
 import com.example.data.NavRoute
 import com.example.ui.NavigatorUiState
 import com.example.ui.NavigatorViewModel
+import com.example.ui.components.AddRoadEventSheet
 import com.example.ui.components.ManeuverTopBanner
+import com.example.ui.components.RoadEventAlertBanner
 import com.example.ui.components.SignWarningBanner
 import com.example.ui.components.SpeedometerBadge
 import com.example.ui.components.TrafficJamChip
@@ -107,6 +110,7 @@ fun MapScreen(
 ) {
     val context = LocalContext.current
     var showSearchSheet by remember { mutableStateOf(false) }
+    var showAddEventSheet by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     val locationLauncher = rememberLauncherForActivityResult(
@@ -146,8 +150,10 @@ fun MapScreen(
             darkMap = state.settings.darkMapEnabled,
             followUser = state.isFollowingUser,
             recenterTrigger = state.recenterTrigger,
+            roadEvents = state.allRoadEvents,
             fitRouteTrigger = state.fitRouteTrigger,
             onUserPannedMap = viewModel::onUserPannedMap,
+            onMapCenterChanged = viewModel::updateMapCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("traffic_map_view"),
@@ -255,6 +261,21 @@ fun MapScreen(
                 }
             }
 
+            // Road Event / Speed Camera Alert Banner
+            AnimatedVisibility(
+                visible = state.activeRoadEventAlert != null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+            ) {
+                state.activeRoadEventAlert?.let { alert ->
+                    RoadEventAlertBanner(
+                        alert = alert,
+                        currentSpeedKmh = state.speedKmh,
+                        onDismiss = viewModel::dismissRoadEventAlert,
+                    )
+                }
+            }
+
             // Traffic Light Alert Banner if recently recognized
             AnimatedVisibility(
                 visible = state.activeTrafficLight != null,
@@ -293,6 +314,13 @@ fun MapScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            MapControlButton(
+                onClick = { showAddEventSheet = true },
+                icon = Icons.Rounded.AddAlert,
+                contentDescription = stringResource(R.string.cd_add_road_event),
+                active = false,
+                testTag = "add_road_event_button",
+            )
             MapControlButton(
                 onClick = viewModel::toggleTrafficCars,
                 icon = Icons.Rounded.DirectionsCar,
@@ -633,6 +661,15 @@ fun MapScreen(
                 }
             }
         }
+    }
+
+    if (showAddEventSheet) {
+        AddRoadEventSheet(
+            onDismiss = { showAddEventSheet = false },
+            onAddEvent = { type, speedLimitKmh, note, useMapCenter ->
+                viewModel.addRoadEvent(type, speedLimitKmh, note, useMapCenter)
+            },
+        )
     }
 }
 

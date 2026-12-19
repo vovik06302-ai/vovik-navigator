@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAlert
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -82,8 +83,10 @@ import com.example.R
 import com.example.data.SignScanUiState
 import com.example.ui.NavigatorUiState
 import com.example.ui.NavigatorViewModel
+import com.example.ui.components.AddRoadEventSheet
 import com.example.ui.components.ArRoadOverlay
 import com.example.ui.components.ManeuverTopBanner
+import com.example.ui.components.RoadEventAlertBanner
 import com.example.ui.components.SignWarningBanner
 import com.example.ui.components.SpeedometerBadge
 import com.example.ui.components.TrafficLightAlertBanner
@@ -111,6 +114,7 @@ fun ArCameraScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var cameraBindError by remember { mutableStateOf<String?>(null) }
+    var showAddEventSheet by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -352,6 +356,21 @@ fun ArCameraScreen(
                 distanceMeters = state.distanceToManeuverMeters,
             )
 
+            // Active Road Event / Speed Camera Alert Banner
+            AnimatedVisibility(
+                visible = state.activeRoadEventAlert != null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+            ) {
+                state.activeRoadEventAlert?.let { alert ->
+                    RoadEventAlertBanner(
+                        alert = alert,
+                        currentSpeedKmh = state.speedKmh,
+                        onDismiss = viewModel::dismissRoadEventAlert,
+                    )
+                }
+            }
+
             // Active Traffic Light Alert Banner
             AnimatedVisibility(
                 visible = state.activeTrafficLight != null,
@@ -455,6 +474,7 @@ fun ArCameraScreen(
                     followUser = true,
                     recenterTrigger = state.recenterTrigger,
                     isCompactPip = true,
+                    roadEvents = state.allRoadEvents,
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(
@@ -471,6 +491,29 @@ fun ArCameraScreen(
                         color = RouteCyan,
                     )
                 }
+            }
+        }
+
+        // Quick-add camera / police / hazard / road works / accident button above PIP mini-map
+        Surface(
+            shape = CircleShape,
+            color = CockpitSurface.copy(alpha = 0.94f),
+            border = BorderStroke(1.5.dp, RouteCyan.copy(alpha = 0.7f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 234.dp),
+        ) {
+            IconButton(
+                onClick = { showAddEventSheet = true },
+                modifier = Modifier.testTag("ar_add_road_event_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddAlert,
+                    contentDescription = stringResource(R.string.cd_add_road_event),
+                    tint = RouteCyan,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 
@@ -598,5 +641,14 @@ fun ArCameraScreen(
                 }
             }
         }
+    }
+
+    if (showAddEventSheet) {
+        AddRoadEventSheet(
+            onDismiss = { showAddEventSheet = false },
+            onAddEvent = { type, speedLimitKmh, note, useMapCenter ->
+                viewModel.addRoadEvent(type, speedLimitKmh, note, useMapCenter)
+            },
+        )
     }
 }

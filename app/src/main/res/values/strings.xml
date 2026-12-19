@@ -19,6 +19,7 @@
     <string name="cd_toggle_traffic_cars">Показать или скрыть машины в пробках</string>
     <string name="cd_app_logo">Логотип Путь AR</string>
     <string name="cd_fit_route">Показать весь маршрут</string>
+    <string name="cd_add_road_event">Добавить камеру или дорожное событие</string>
 
     <string name="label_go">Поехали</string>
     <string name="label_stop_nav">Завершить</string>

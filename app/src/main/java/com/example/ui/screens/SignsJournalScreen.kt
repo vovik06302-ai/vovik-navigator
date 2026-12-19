@@ -27,11 +27,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAlert
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Traffic
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -61,9 +63,12 @@ import com.example.data.SignSeverity
 import com.example.data.TrafficSeverity
 import com.example.ui.NavigatorUiState
 import com.example.ui.NavigatorViewModel
+import com.example.ui.components.AddRoadEventSheet
 import com.example.ui.components.GitHubUpdateCard
 import com.example.ui.components.RoadSignBadge
 import com.example.ui.components.TrafficLightBadge
+import com.example.ui.components.roadEventColor
+import com.example.ui.components.roadEventIcon
 import com.example.ui.theme.CockpitOutline
 import com.example.ui.theme.CockpitSurface
 import com.example.ui.theme.CockpitSurfaceHigh
@@ -92,6 +97,7 @@ fun SignsJournalScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedFilter by remember { mutableStateOf(SignFilter.ALL) }
+    var showAddEventSheet by remember { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale("ru", "RU")) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -143,7 +149,7 @@ fun SignsJournalScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Знаков: ${state.signHistory.size} · светофоров: ${state.trafficLightHistory.size} · авто: ${state.totalJamCarsCount}",
+                            text = "Знаков: ${state.signHistory.size} · светофоров: ${state.trafficLightHistory.size} · меток: ${state.allRoadEvents.size}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -256,6 +262,154 @@ fun SignsJournalScreen(
                                     text = "+${seg.delayMinutes} мин",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = accent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Speed Cameras & User-Reported Road Events Section
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Камеры и события на карте",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { showAddEventSheet = true },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("journal_add_road_event_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RouteCyan.copy(alpha = 0.2f),
+                            contentColor = RouteCyan,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        Icon(Icons.Rounded.AddAlert, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Добавить", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = CockpitSurface,
+                    border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(roadEventColor(com.example.data.RoadEventType.CAMERA).copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = roadEventColor(com.example.data.RoadEventType.CAMERA),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Камер по маршруту (OSM): ${state.osmCameras.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Ваших отметок на карте: ${state.userRoadEvents.size}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.userRoadEvents.isNotEmpty()) {
+                items(state.userRoadEvents, key = { "ev_${it.id}" }) { ev ->
+                    val evColor = roadEventColor(ev.type)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = CockpitSurface,
+                        border = BorderStroke(1.dp, evColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(evColor.copy(alpha = 0.18f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = roadEventIcon(ev.type),
+                                    contentDescription = ev.type.titleRu,
+                                    tint = evColor,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (ev.speedLimitKmh != null) {
+                                        "${ev.type.titleRu} · ${ev.speedLimitKmh} км/ч"
+                                    } else {
+                                        ev.type.titleRu
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (ev.note.isNotBlank()) {
+                                            append(ev.note)
+                                            append(" · ")
+                                        }
+                                        append(timeFormat.format(Date(ev.createdAtMs)))
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.removeRoadEvent(ev.id) },
+                                modifier = Modifier.testTag("delete_road_event_${ev.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Удалить отметку",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
@@ -499,5 +653,14 @@ fun SignsJournalScreen(
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
+    }
+
+    if (showAddEventSheet) {
+        AddRoadEventSheet(
+            onDismiss = { showAddEventSheet = false },
+            onAddEvent = { type, speedLimitKmh, note, useMapCenter ->
+                viewModel.addRoadEvent(type, speedLimitKmh, note, useMapCenter)
+            },
+        )
     }
 }
