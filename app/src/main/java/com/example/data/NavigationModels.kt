@@ -211,6 +211,7 @@ sealed interface UpdateDownloadState {
     ) : UpdateDownloadState
     data class Completed(
         val fileName: String,
+        val apkFilePath: String,
         val releaseUrl: String,
     ) : UpdateDownloadState
     data class Failed(

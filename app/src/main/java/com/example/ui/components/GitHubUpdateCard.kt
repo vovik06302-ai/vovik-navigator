@@ -1,8 +1,8 @@
 package com.example.ui.components
 
-import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +21,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -64,6 +64,7 @@ fun GitHubUpdateCard(
     downloadState: UpdateDownloadState,
     onCheckUpdate: () -> Unit,
     onStartDownload: () -> Unit,
+    onInstallUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -220,11 +221,7 @@ fun GitHubUpdateCard(
                                 update = updateState,
                                 downloadState = downloadState,
                                 onStartDownload = onStartDownload,
-                                onOpenDownloads = {
-                                    runCatching {
-                                        context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-                                    }
-                                },
+                                onInstallUpdate = onInstallUpdate,
                                 onOpenBrowser = {
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.releaseUrl))
                                     runCatching { context.startActivity(intent) }
@@ -268,6 +265,7 @@ fun UpdateNotificationBanner(
     update: UpdateCheckState.UpdateAvailable,
     downloadState: UpdateDownloadState,
     onStartDownload: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -343,11 +341,7 @@ fun UpdateNotificationBanner(
                     update = update,
                     downloadState = downloadState,
                     onStartDownload = onStartDownload,
-                    onOpenDownloads = {
-                        runCatching {
-                            context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-                        }
-                    },
+                    onInstallUpdate = onInstallUpdate,
                     onOpenBrowser = {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl))
                         runCatching { context.startActivity(intent) }
@@ -363,9 +357,10 @@ private fun UpdateDownloadControls(
     update: UpdateCheckState.UpdateAvailable,
     downloadState: UpdateDownloadState,
     onStartDownload: () -> Unit,
-    onOpenDownloads: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenBrowser: () -> Unit,
 ) {
+    val context = LocalContext.current
     when (downloadState) {
         is UpdateDownloadState.Idle -> {
             Button(
@@ -468,6 +463,11 @@ private fun UpdateDownloadControls(
             }
         }
         is UpdateDownloadState.Completed -> {
+            val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.packageManager.canRequestPackageInstalls()
+            } else {
+                true
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -482,7 +482,11 @@ private fun UpdateDownloadControls(
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = TrafficFreeGreen, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Сохранено в Загрузки: ${downloadState.fileName}",
+                            text = if (canInstall) {
+                                "Готово к установке: ${downloadState.fileName}"
+                            } else {
+                                "Скачано. Разрешите установку из этого источника."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = TrafficFreeGreen,
                             maxLines = 2,
@@ -495,20 +499,24 @@ private fun UpdateDownloadControls(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = onOpenDownloads,
+                        onClick = onInstallUpdate,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("open_downloads_button"),
+                            .testTag("install_update_button"),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = TrafficFreeGreen,
                             contentColor = OnRouteCyan,
                         ),
                     ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Открыть Загрузки", fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            text = if (canInstall) "Установить" else "Разрешить и установить",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
                     }
                     OutlinedButton(
                         onClick = onOpenBrowser,
@@ -518,7 +526,7 @@ private fun UpdateDownloadControls(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, CockpitOutline),
                     ) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Открыть релиз", modifier = Modifier.size(18.dp))
                     }
                 }
             }

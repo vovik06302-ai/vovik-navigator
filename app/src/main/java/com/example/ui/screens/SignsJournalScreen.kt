@@ -651,6 +651,7 @@ fun SignsJournalScreen(
                     downloadState = state.updateDownloadState,
                     onCheckUpdate = { viewModel.checkGitHubUpdate(silent = false) },
                     onStartDownload = viewModel::startUpdateDownload,
+                    onInstallUpdate = viewModel::installDownloadedUpdate,
                 )
             }
 

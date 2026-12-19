@@ -1,15 +1,14 @@
 package com.example.data
 
-import android.app.DownloadManager
 import android.content.Context
-import android.database.Cursor
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -17,6 +16,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "GitHubUpdateRepo"
@@ -25,14 +26,23 @@ private const val TAG = "GitHubUpdateRepo"
  * Automatically checks the latest GitHub Release for the repository baked into
  * [BuildConfig.GITHUB_REPO_SLUG] at build time (no manual repository entry).
  *
- * Uses Android's system DownloadManager (zero storage permissions on Android 10+)
- * to download release assets with a live progress bar, without declaring
- * REQUEST_INSTALL_PACKAGES or performing silent in-app package installation.
+ * Streams APK releases directly via OkHttp into app-internal cache (zero storage
+ * permissions) with smooth byte-by-byte progress updates and launches the Android
+ * package installer via FileProvider upon user confirmation.
+ *
+ * Note: Uses REQUEST_INSTALL_PACKAGES per explicit user request.
  */
 class GitHubUpdateRepository {
-    private val httpClient = OkHttpClient.Builder()
+    private val apiClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     val configuredRepoSlug: String
@@ -72,7 +82,7 @@ class GitHubUpdateRepository {
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            apiClient.newCall(request).execute().use { response ->
                 when (response.code) {
                     404 -> return@withContext UpdateCheckState.UpToDate(currentVersion = currentVersion)
                     403 -> return@withContext UpdateCheckState.Error(
@@ -138,9 +148,8 @@ class GitHubUpdateRepository {
     }
 
     /**
-     * Downloads the release APK using Android's system DownloadManager into the public
-     * Downloads directory (requires zero storage permissions on Android 10+) and emits
-     * live progress updates for the in-app progress bar.
+     * Downloads the release APK straight into cacheDir/updates/ with smooth byte-by-byte
+     * progress updates for the in-app progress bar (zero storage permissions).
      */
     fun downloadApkWithProgress(
         context: Context,
@@ -157,48 +166,13 @@ class GitHubUpdateRepository {
             return@flow
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            emit(
-                UpdateDownloadState.Failed(
-                    message = "На этой версии Android скачайте релиз через браузер.",
-                    releaseUrl = update.releaseUrl,
-                )
-            )
-            return@flow
-        }
-
         val fileName = sanitizeFileName(update.apkFileName.orEmpty(), update.latestVersion)
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (dm == null) {
-            emit(
-                UpdateDownloadState.Failed(
-                    message = "Системный менеджер загрузок недоступен.",
-                    releaseUrl = update.releaseUrl,
-                )
-            )
-            return@flow
-        }
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Clean previous APKs to save space
+        updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
 
-        val downloadId = try {
-            val request = DownloadManager.Request(Uri.parse(apkUrl))
-                .setTitle("Путь AR ${update.latestVersion}")
-                .setDescription("Загрузка обновления")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setMimeType("application/vnd.android.package-archive")
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                .setAllowedOverMetered(true)
-                .setAllowedOverRoaming(true)
-            dm.enqueue(request)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to enqueue APK download", e)
-            emit(
-                UpdateDownloadState.Failed(
-                    message = e.localizedMessage ?: "Не удалось запустить загрузку.",
-                    releaseUrl = update.releaseUrl,
-                )
-            )
-            return@flow
-        }
+        val tempFile = File(updatesDir, "$fileName.tmp")
+        val targetFile = File(updatesDir, fileName)
 
         val expectedSize = update.apkSizeBytes ?: -1L
         emit(
@@ -207,80 +181,154 @@ class GitHubUpdateRepository {
                 downloadedBytes = 0L,
                 totalBytes = expectedSize,
                 fileName = fileName,
-                downloadId = downloadId,
+                downloadId = 0L,
             )
         )
 
-        var keepPolling = true
-        while (keepPolling) {
-            delay(250L)
-            var cursor: Cursor? = null
-            try {
-                cursor = dm.query(DownloadManager.Query().setFilterById(downloadId))
-                if (cursor == null || !cursor.moveToFirst()) {
+        val request = Request.Builder()
+            .url(apkUrl)
+            .header("User-Agent", "PutARNavigator/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        try {
+            downloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
                     emit(
                         UpdateDownloadState.Failed(
-                            message = "Загрузка была отменена.",
+                            message = "Ошибка загрузки файла (код ${response.code}).",
                             releaseUrl = update.releaseUrl,
                         )
                     )
-                    keepPolling = false
-                    continue
+                    return@flow
                 }
-                val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                val downloadedIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
 
-                val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_RUNNING
-                val downloaded = if (downloadedIdx >= 0) cursor.getLong(downloadedIdx).coerceAtLeast(0L) else 0L
-                val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
-                val resolvedTotal = if (total > 0L) total else expectedSize
-
-                when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        emit(UpdateDownloadState.Completed(fileName = fileName, releaseUrl = update.releaseUrl))
-                        keepPolling = false
-                    }
-                    DownloadManager.STATUS_FAILED -> {
-                        emit(
-                            UpdateDownloadState.Failed(
-                                message = "Не удалось скачать файл. Попробуйте через браузер.",
-                                releaseUrl = update.releaseUrl,
-                            )
+                val body = response.body
+                if (body == null) {
+                    emit(
+                        UpdateDownloadState.Failed(
+                            message = "Сервер вернул пустой ответ.",
+                            releaseUrl = update.releaseUrl,
                         )
-                        keepPolling = false
-                    }
-                    else -> {
-                        val progress = if (resolvedTotal > 0L) {
-                            (downloaded.toFloat() / resolvedTotal.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            -1f
+                    )
+                    return@flow
+                }
+
+                val contentLength = body.contentLength()
+                val totalBytes = when {
+                    contentLength > 0L -> contentLength
+                    expectedSize > 0L -> expectedSize
+                    else -> -1L
+                }
+
+                val buffer = ByteArray(16 * 1024)
+                var downloadedBytes = 0L
+                var lastEmitAtMs = 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitAtMs >= 120L) {
+                                lastEmitAtMs = now
+                                val progress = if (totalBytes > 0L) {
+                                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    -1f
+                                }
+                                emit(
+                                    UpdateDownloadState.Downloading(
+                                        progress = progress,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = totalBytes,
+                                        fileName = fileName,
+                                        downloadId = 0L,
+                                    )
+                                )
+                            }
                         }
-                        emit(
-                            UpdateDownloadState.Downloading(
-                                progress = progress,
-                                downloadedBytes = downloaded,
-                                totalBytes = resolvedTotal,
-                                fileName = fileName,
-                                downloadId = downloadId,
-                            )
-                        )
+                        output.flush()
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error polling DownloadManager", e)
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+
                 emit(
-                    UpdateDownloadState.Failed(
-                        message = "Ошибка отслеживания загрузки.",
+                    UpdateDownloadState.Completed(
+                        fileName = fileName,
+                        apkFilePath = targetFile.absolutePath,
                         releaseUrl = update.releaseUrl,
                     )
                 )
-                keepPolling = false
-            } finally {
-                cursor?.close()
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "APK direct download failed", e)
+            runCatching { tempFile.delete() }
+            emit(
+                UpdateDownloadState.Failed(
+                    message = e.localizedMessage ?: "Не удалось загрузить обновление.",
+                    releaseUrl = update.releaseUrl,
+                )
+            )
         }
     }.flowOn(Dispatchers.IO)
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallUnknownSourcesSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+        }
+    }
+
+    /**
+     * Launches the Android system package installer for the downloaded APK via FileProvider.
+     * Returns false if install-unknown-apps permission hasn't been granted yet.
+     */
+    fun launchApkInstaller(context: Context, apkFilePath: String): Boolean {
+        val file = File(apkFilePath)
+        if (!file.exists()) return false
+        if (!canRequestPackageInstalls(context)) {
+            openInstallUnknownSourcesSettings(context)
+            return false
+        }
+        return try {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch APK installer", e)
+            false
+        }
+    }
 
     private fun sanitizeFileName(rawName: String, tag: String): String {
         val cleanTag = tag.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }

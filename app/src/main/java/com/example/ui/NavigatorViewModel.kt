@@ -695,8 +695,19 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         updateDownloadJob = viewModelScope.launch {
             updateRepo.downloadApkWithProgress(getApplication(), available).collect { dlState ->
                 _uiState.update { it.copy(updateDownloadState = dlState) }
+                if (dlState is UpdateDownloadState.Completed) {
+                    val app = getApplication<Application>()
+                    if (updateRepo.canRequestPackageInstalls(app)) {
+                        updateRepo.launchApkInstaller(app, dlState.apkFilePath)
+                    }
+                }
             }
         }
+    }
+
+    fun installDownloadedUpdate() {
+        val completed = _uiState.value.updateDownloadState as? UpdateDownloadState.Completed ?: return
+        updateRepo.launchApkInstaller(getApplication(), completed.apkFilePath)
     }
 
     fun dismissUpdateBanner() {

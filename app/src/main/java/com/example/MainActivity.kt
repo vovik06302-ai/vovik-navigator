@@ -260,6 +260,7 @@ private fun NavigatorAppShell(
                         update = update,
                         downloadState = state.updateDownloadState,
                         onStartDownload = viewModel::startUpdateDownload,
+                        onInstallUpdate = viewModel::installDownloadedUpdate,
                         onDismiss = viewModel::dismissUpdateBanner,
                     )
                 }
