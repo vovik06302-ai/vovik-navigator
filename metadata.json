@@ -1,0 +1,6 @@
+{
+  "name": "Путь AR",
+  "description": "Навигатор с динамическими иконками машин в пробках, AR-стрелкой маршрута в камере и распознаванием дорожных знаков с предупреждениями.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

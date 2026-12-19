@@ -1,0 +1,41 @@
+<resources>
+    <string name="app_name">Путь AR</string>
+    <string name="nav_map">Карта</string>
+    <string name="nav_ar_camera">AR-камера</string>
+    <string name="nav_signs">Знаки</string>
+
+    <string name="cd_traffic_cars">Динамические машины в пробках</string>
+    <string name="cd_recenter_map">Центрировать карту</string>
+    <string name="cd_map_style">Переключить стиль карты</string>
+    <string name="cd_voice_toggle">Озвучка предупреждений</string>
+    <string name="cd_scan_sign">Сканировать знак сейчас</string>
+    <string name="cd_pick_photo">Выбрать фото со знаком</string>
+    <string name="cd_auto_scan">Автосканирование знаков</string>
+    <string name="cd_switch_to_ar">Открыть AR-камеру</string>
+    <string name="cd_switch_to_map">Открыть карту</string>
+    <string name="cd_clear_signs">Очистить журнал знаков</string>
+    <string name="cd_search_route">Поиск адреса или выбор маршрута</string>
+    <string name="cd_dismiss_alert">Скрыть предупреждение</string>
+    <string name="cd_toggle_traffic_cars">Показать или скрыть машины в пробках</string>
+    <string name="cd_app_logo">Логотип Путь AR</string>
+
+    <string name="label_start_demo">Тест-поездка</string>
+    <string name="label_stop_demo">Стоп</string>
+    <string name="label_demo_badge">ДЕМО-МАРШРУТ</string>
+    <string name="label_gps_live">GPS АКТИВЕН</string>
+    <string name="label_enable_camera">Включить камеру</string>
+    <string name="label_camera_permission_title">Камера для AR-навигации</string>
+    <string name="label_camera_permission_desc">Разрешите доступ к камере, чтобы видеть стрелку маршрута прямо поверх дороги и считывать дорожные знаки в реальном времени.</string>
+    <string name="label_location_permission_hint">Нужен доступ к геолокации для ведения по GPS</string>
+    <string name="label_allow">Разрешить</string>
+    <string name="label_empty_signs_title">Знаки ещё не распознаны</string>
+    <string name="label_empty_signs_desc">Включите AR-камеру и направьте её на дорогу или загрузите фото со знаком — все предупреждения сохранятся здесь.</string>
+    <string name="label_scan_now">Сканировать</string>
+    <string name="label_photo">Из фото</string>
+    <string name="label_auto_on">Авто: ВКЛ</string>
+    <string name="label_auto_off">Авто: ВЫКЛ</string>
+    <string name="label_overspeed">Превышение!</string>
+    <string name="label_route_search_title">Куда поедем?</string>
+    <string name="label_route_search_hint">Введите адрес или выберите маршрут</string>
+    <string name="label_build_route">Построить</string>
+</resources>
