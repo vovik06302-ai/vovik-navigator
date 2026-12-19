@@ -15,8 +15,8 @@ import com.example.data.LatLngPoint
 import com.example.data.ManeuverType
 import com.example.data.NavRoute
 import com.example.data.NavigatorSettings
-import com.example.data.RoadSignAiRepository
 import com.example.data.RecognizedSign
+import com.example.data.RoadSignAiRepository
 import com.example.data.RouteManeuver
 import com.example.data.RoutePreset
 import com.example.data.RoutingRepository
@@ -51,13 +51,15 @@ data class NextJamInfo(
 
 data class NavigatorUiState(
     val route: NavRoute? = null,
+    val alternativeRoutes: List<NavRoute> = emptyList(),
     val isLoadingRoute: Boolean = false,
     val routeError: String? = null,
     val presets: List<RoutePreset> = emptyList(),
     val userPosition: LatLngPoint = LatLngPoint(55.7578, 37.6156),
     val userBearingDeg: Float = 240f,
     val speedKmh: Float = 0f,
-    val isDemoDriving: Boolean = false,
+    val isNavigating: Boolean = false,
+    val isFollowingUser: Boolean = false,
     val hasGpsPermission: Boolean = false,
     val hasGpsFix: Boolean = false,
     val hasCameraPermission: Boolean = false,
@@ -81,6 +83,7 @@ data class NavigatorUiState(
     val trafficLightHistory: List<DetectedTrafficLight> = emptyList(),
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
     val recenterTrigger: Int = 0,
+    val fitRouteTrigger: Int = 0,
 ) {
     val isOverspeeding: Boolean
         get() = activeSpeedLimitKmh != null && speedKmh > (activeSpeedLimitKmh + 5f)
@@ -88,7 +91,7 @@ data class NavigatorUiState(
 
 class NavigatorViewModel(application: Application) : AndroidViewModel(application) {
     private val routingRepo = RoutingRepository()
-    private val signAiRepo = RoadSignAiRepository()
+    private val signAiRepo = RoadSignAiRepository(application)
     private val updateRepo = GitHubUpdateRepository()
     private val settingsStore = SettingsStore(application)
     private val orientationTracker = DeviceOrientationTracker(application)
@@ -105,7 +108,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
     private var segmentCumDists: Map<String, DoubleArray> = emptyMap()
 
     private var carAnimJob: Job? = null
-    private var demoDriveJob: Job? = null
     private var gpsJob: Job? = null
     private var alertDismissJob: Job? = null
     private var trafficLightDismissJob: Job? = null
@@ -177,11 +179,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         gpsJob = viewModelScope.launch {
             try {
                 locationTracker.locationUpdates().collect { reading ->
-                    val state = _uiState.value
-                    if (state.isDemoDriving) {
-                        _uiState.update { it.copy(hasGpsFix = true) }
-                        return@collect
-                    }
                     _uiState.update {
                         it.copy(
                             hasGpsFix = true,
@@ -190,7 +187,10 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
                             userBearingDeg = if (reading.speedKmh > 3f) reading.bearingDeg else it.userBearingDeg,
                         )
                     }
-                    updateRouteProgressFromPosition(reading.point)
+                    if (_uiState.value.isNavigating) {
+                        updateRouteProgressFromPosition(reading.point)
+                        maybeSpeakTrafficAlert(_uiState.value.nextJamAhead)
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "GPS updates stopped", e)
@@ -200,21 +200,19 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadPresetRoute(preset: RoutePreset) {
         viewModelScope.launch {
-            stopDemoDriving()
-            _uiState.update { it.copy(isLoadingRoute = true, routeError = null) }
-            val route = routingRepo.buildRoute(preset.start, preset.end, preset.title)
-            applyNewRoute(route)
+            _uiState.update { it.copy(isLoadingRoute = true, routeError = null, isNavigating = false) }
+            val routes = routingRepo.buildAlternativeRoutes(preset.start, preset.end, preset.title)
+            applyAlternativeRoutes(routes)
         }
     }
 
     fun buildRouteToQuery(query: String) {
         viewModelScope.launch {
-            stopDemoDriving()
-            _uiState.update { it.copy(isLoadingRoute = true, routeError = null) }
+            _uiState.update { it.copy(isLoadingRoute = true, routeError = null, isNavigating = false) }
             val origin = _uiState.value.userPosition
-            val result = routingRepo.buildRouteToQuery(origin, query)
+            val result = routingRepo.buildAlternativeRoutesToQuery(origin, query)
             result.fold(
-                onSuccess = { route -> applyNewRoute(route) },
+                onSuccess = { routes -> applyAlternativeRoutes(routes) },
                 onFailure = { err ->
                     _uiState.update {
                         it.copy(
@@ -231,7 +229,17 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(routeError = null) }
     }
 
-    private fun applyNewRoute(route: NavRoute) {
+    private fun applyAlternativeRoutes(routes: List<NavRoute>) {
+        if (routes.isEmpty()) {
+            _uiState.update { it.copy(isLoadingRoute = false, routeError = "Маршруты не найдены") }
+            return
+        }
+        val primary = routes.first()
+        _uiState.update { it.copy(alternativeRoutes = routes, isFollowingUser = false) }
+        selectRoute(primary, fitAllRoutes = true)
+    }
+
+    fun selectRoute(route: NavRoute, fitAllRoutes: Boolean = false) {
         cumDistances = GeoUtils.cumulativeDistances(route.polyline)
         segmentsById = route.trafficSegments.associateBy { it.id }
         segmentCumDists = route.trafficSegments.associate { it.id to GeoUtils.cumulativeDistances(it.points) }
@@ -244,17 +252,65 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
                 route = route,
                 isLoadingRoute = false,
                 routeError = null,
-                userPosition = initial.point,
-                userBearingDeg = initial.bearingDeg,
-                speedKmh = 0f,
+                userPosition = if (state.hasGpsFix) state.userPosition else initial.point,
+                userBearingDeg = if (state.hasGpsFix && state.speedKmh > 3f) state.userBearingDeg else initial.bearingDeg,
                 progressMeters = 0.0,
                 remainingDistanceMeters = route.totalDistanceMeters,
                 remainingMinutes = route.estimatedMinutes,
                 jamCars = cars,
                 totalJamCarsCount = cars.size,
-                recenterTrigger = state.recenterTrigger + 1,
+                fitRouteTrigger = if (fitAllRoutes) state.fitRouteTrigger + 1 else state.fitRouteTrigger,
             )
             enrichTelemetry(updated, 0.0, 0)
+        }
+    }
+
+    fun startNavigation() {
+        val route = _uiState.value.route ?: return
+        lastJamAnnouncementSegId = null
+        _uiState.update {
+            it.copy(
+                isNavigating = true,
+                isFollowingUser = true,
+                recenterTrigger = it.recenterTrigger + 1,
+            )
+        }
+        if (_uiState.value.settings.voiceAlertsEnabled) {
+            voiceAlerts.speakAlert("Поехали. Маршрут до ${route.destinationName}, время в пути ${route.estimatedMinutes} минут.")
+        }
+    }
+
+    fun stopNavigation() {
+        _uiState.update {
+            it.copy(
+                isNavigating = false,
+                isFollowingUser = false,
+                fitRouteTrigger = it.fitRouteTrigger + 1,
+            )
+        }
+    }
+
+    fun onUserPannedMap() {
+        if (_uiState.value.isFollowingUser) {
+            _uiState.update { it.copy(isFollowingUser = false) }
+        }
+    }
+
+    fun triggerRecenter() {
+        _uiState.update {
+            it.copy(
+                isFollowingUser = true,
+                recenterTrigger = it.recenterTrigger + 1,
+            )
+        }
+    }
+
+    fun fitWholeRoute() {
+        _uiState.update {
+            it.copy(
+                isFollowingUser = false,
+                fitRouteTrigger = it.fitRouteTrigger + 1,
+            )
         }
     }
 
@@ -276,94 +332,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { it.copy(jamCars = updatedCars) }
             }
         }
-    }
-
-    fun toggleDemoDriving() {
-        if (_uiState.value.isDemoDriving) {
-            stopDemoDriving()
-        } else {
-            startDemoDriving()
-        }
-    }
-
-    private fun startDemoDriving() {
-        val route = _uiState.value.route ?: return
-        if (cumDistances.isEmpty()) return
-        demoDriveJob?.cancel()
-        _uiState.update { it.copy(isDemoDriving = true, recenterTrigger = it.recenterTrigger + 1) }
-
-        demoDriveJob = viewModelScope.launch {
-            var currentDist = _uiState.value.progressMeters
-            val totalDist = cumDistances.lastOrNull() ?: return@launch
-            if (currentDist >= totalDist - 20.0) {
-                currentDist = 0.0
-                lastJamAnnouncementSegId = null
-            }
-
-            while (isActive) {
-                delay(180L)
-                val state = _uiState.value
-                val sampled = GeoUtils.sampleAtDistance(route.polyline, cumDistances, currentDist)
-                val currentSeg = route.trafficSegments.firstOrNull {
-                    sampled.segmentIndex in it.startIndex..it.endIndex
-                }
-                val severity = currentSeg?.severity ?: TrafficSeverity.FREE
-                val targetSpeedKmh = when (severity) {
-                    TrafficSeverity.FREE -> 56f
-                    TrafficSeverity.MODERATE -> 28f
-                    TrafficSeverity.HEAVY -> 12f
-                    TrafficSeverity.STANDSTILL -> 6f
-                }
-                val smoothedSpeed = state.speedKmh + (targetSpeedKmh - state.speedKmh) * 0.22f
-                // Speed up demo progression gently so the driver reaches traffic jams quickly
-                val metersPerTick = (smoothedSpeed / 3.6) * 0.18 * 3.8
-                currentDist += metersPerTick
-
-                if (currentDist >= totalDist) {
-                    val endSample = GeoUtils.sampleAtDistance(route.polyline, cumDistances, totalDist)
-                    _uiState.update {
-                        enrichTelemetry(
-                            it.copy(
-                                isDemoDriving = false,
-                                userPosition = endSample.point,
-                                userBearingDeg = endSample.bearingDeg,
-                                speedKmh = 0f,
-                                progressMeters = totalDist,
-                            ),
-                            totalDist,
-                            endSample.segmentIndex,
-                        )
-                    }
-                    break
-                }
-
-                val nextSample = GeoUtils.sampleAtDistance(route.polyline, cumDistances, currentDist)
-                _uiState.update { prev ->
-                    val updated = prev.copy(
-                        userPosition = nextSample.point,
-                        userBearingDeg = nextSample.bearingDeg,
-                        speedKmh = smoothedSpeed,
-                        progressMeters = currentDist,
-                    )
-                    val enriched = enrichTelemetry(updated, currentDist, nextSample.segmentIndex)
-                    val targetBearing = computeManeuverTargetBearing(enriched)
-                    val delta = if (enriched.deviceOrientation.hasSensorData) {
-                        GeoUtils.normalizeAngleDelta(targetBearing, enriched.deviceOrientation.azimuthDeg)
-                    } else {
-                        GeoUtils.normalizeAngleDelta(targetBearing, nextSample.bearingDeg)
-                    }
-                    enriched.copy(arTurnDeltaDeg = delta.coerceIn(-75f, 75f))
-                }
-
-                maybeSpeakTrafficAlert(_uiState.value.nextJamAhead)
-            }
-        }
-    }
-
-    private fun stopDemoDriving() {
-        demoDriveJob?.cancel()
-        demoDriveJob = null
-        _uiState.update { it.copy(isDemoDriving = false, speedKmh = if (it.hasGpsFix) it.speedKmh else 0f) }
     }
 
     private fun updateRouteProgressFromPosition(pos: LatLngPoint) {
@@ -502,7 +470,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         val phrase = color.voicePhraseRu
         if (phrase.isBlank()) return
         val now = System.currentTimeMillis()
-        // Immediately announce whenever the light changes color (e.g. RED -> GREEN)
         val colorChanged = color != lastSpokenLightColor
         if (colorChanged || now - lastSpokenLightAtMs > 5500L) {
             lastSpokenLightColor = color
@@ -585,10 +552,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun triggerRecenter() {
-        _uiState.update { it.copy(recenterTrigger = it.recenterTrigger + 1) }
-    }
-
     fun toggleVoiceAlerts() {
         viewModelScope.launch {
             settingsStore.setVoiceAlerts(!_uiState.value.settings.voiceAlertsEnabled)
@@ -616,7 +579,6 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         carAnimJob?.cancel()
-        demoDriveJob?.cancel()
         gpsJob?.cancel()
         alertDismissJob?.cancel()
         trafficLightDismissJob?.cancel()

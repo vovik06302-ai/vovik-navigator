@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
@@ -63,7 +64,7 @@ private val ROAD_SIGN_SYSTEM_PROMPT = """
 - noteRu: краткое пояснение по-русски (например: "Светофор на перекрёстке", "Красный сигнал впереди").
 """.trimIndent()
 
-class RoadSignAiRepository {
+class RoadSignAiRepository(private val appContext: Context) {
 
     private val signSchema = Schema.obj(
         properties = mapOf(
@@ -158,6 +159,14 @@ class RoadSignAiRepository {
     }
 
     suspend fun detectRoadAndSignals(frame: Bitmap, sourceLabel: String): Result<RoadVisionResult> {
+        val firebaseApp = ensureFirebaseInitialized(appContext)
+            ?: return Result.failure(
+                IllegalStateException(
+                    "Firebase не инициализирован. При сборке из GitHub добавьте файл app/google-services.json (или секрет GOOGLE_SERVICES_JSON)."
+                )
+            )
+        Log.d(TAG, "Using FirebaseApp '${firebaseApp.name}' for road vision detection.")
+
         return try {
             val scaled = scaleDownForVision(frame, maxDimension = 1024)
             val prompt = content {

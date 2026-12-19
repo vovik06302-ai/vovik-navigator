@@ -28,4 +28,4 @@
 
 ## Важно
 - Перед публикацией в Google Play или обновлением приложения создайте собственный Release Keystore.
-- Для работы Firebase AI Logic в своих сборках убедитесь, что файл `app/google-services.json` соответствует вашему Firebase-проекту и включён App Check.
+- Для работы Firebase AI Logic в сборках из GitHub обязательно убедитесь, что `app/google-services.json` загружен в репозиторий **или** добавлен в **Settings → Secrets and variables → Actions** как `GOOGLE_SERVICES_JSON` (или `GOOGLE_SERVICES_JSON_BASE64`). Без него появится ошибка `Default FirebaseApp is not initialized`.

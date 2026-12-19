@@ -18,10 +18,11 @@
     <string name="cd_dismiss_alert">Скрыть предупреждение</string>
     <string name="cd_toggle_traffic_cars">Показать или скрыть машины в пробках</string>
     <string name="cd_app_logo">Логотип Путь AR</string>
+    <string name="cd_fit_route">Показать весь маршрут</string>
 
-    <string name="label_start_demo">Тест-поездка</string>
-    <string name="label_stop_demo">Стоп</string>
-    <string name="label_demo_badge">ДЕМО-МАРШРУТ</string>
+    <string name="label_go">Поехали</string>
+    <string name="label_stop_nav">Завершить</string>
+    <string name="label_nav_active">ВЕДЕНИЕ</string>
     <string name="label_gps_live">GPS АКТИВЕН</string>
     <string name="label_enable_camera">Включить камеру</string>
     <string name="label_camera_permission_title">Камера для AR-навигации</string>
@@ -36,6 +37,7 @@
     <string name="label_auto_off">Авто: ВЫКЛ</string>
     <string name="label_overspeed">Превышение!</string>
     <string name="label_route_search_title">Куда поедем?</string>
-    <string name="label_route_search_hint">Введите адрес или выберите маршрут</string>
-    <string name="label_build_route">Построить</string>
+    <string name="label_route_search_hint">Введите адрес или выберите место</string>
+    <string name="label_build_route">Найти</string>
+    <string name="label_choose_route">Выберите маршрут</string>
 </resources>

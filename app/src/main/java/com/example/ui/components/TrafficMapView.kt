@@ -12,7 +12,9 @@ import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -26,6 +28,7 @@ import com.example.data.NavRoute
 import com.example.data.TrafficSeverity
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Overlay
@@ -33,12 +36,25 @@ import java.io.File
 
 private class RouteAndTrafficCarsOverlay : Overlay() {
     var route: NavRoute? = null
+    var alternativeRoutes: List<NavRoute> = emptyList()
     var jamCars: List<JamCar> = emptyList()
     var showTrafficCars: Boolean = true
     var userPosition: LatLngPoint = LatLngPoint(55.7578, 37.6156)
     var userBearingDeg: Float = 0f
     var isCompactPip: Boolean = false
 
+    private val altRouteOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(120, 14, 24, 38)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val altRouteCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(175, 118, 152, 188)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val routeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(95, 0, 229, 255)
         style = Paint.Style.STROKE
@@ -126,143 +142,172 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
     override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
         if (shadow) return
         val proj = mapView.projection ?: return
-        val currentRoute = route ?: return
+        val currentRoute = route
         val density = mapView.context.resources.displayMetrics.density
         val baseStroke = if (isCompactPip) 6f * density else 9.5f * density
 
-        // 1. Base route glow + cyan core
-        if (currentRoute.polyline.size >= 2) {
-            path.reset()
-            currentRoute.polyline.forEachIndexed { idx, pt ->
-                proj.toPixels(GeoPoint(pt.latitude, pt.longitude), tmpPoint)
-                if (idx == 0) path.moveTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
-                else path.lineTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
-            }
-            routeGlowPaint.strokeWidth = baseStroke * 2.0f
-            routeCorePaint.strokeWidth = baseStroke * 0.9f
-            canvas.drawPath(path, routeGlowPaint)
-            canvas.drawPath(path, routeCorePaint)
-        }
-
-        // 2. Traffic jam severity ribbons over the route
-        for (seg in currentRoute.trafficSegments) {
-            if (seg.points.size < 2) continue
-            path.reset()
-            seg.points.forEachIndexed { idx, pt ->
-                proj.toPixels(GeoPoint(pt.latitude, pt.longitude), tmpPoint)
-                if (idx == 0) path.moveTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
-                else path.lineTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
-            }
-            trafficPaint.color = when (seg.severity) {
-                TrafficSeverity.FREE -> Color.rgb(47, 209, 107)
-                TrafficSeverity.MODERATE -> Color.rgb(255, 170, 34)
-                TrafficSeverity.HEAVY -> Color.rgb(255, 59, 63)
-                TrafficSeverity.STANDSTILL -> Color.rgb(200, 29, 37)
-            }
-            trafficPaint.strokeWidth = if (seg.severity == TrafficSeverity.FREE) baseStroke * 0.85f else baseStroke * 1.15f
-            canvas.drawPath(path, trafficPaint)
-        }
-
-        // 3. Dynamic stylized car icons strictly inside traffic jams
-        if (showTrafficCars) {
-            val zoomScale = ((mapView.zoomLevelDouble - 11.5) / 4.5).coerceIn(0.65, 1.35).toFloat()
-            val carScale = (if (isCompactPip) 0.72f else 1.0f) * density * zoomScale
-
-            for (car in jamCars) {
-                proj.toPixels(GeoPoint(car.position.latitude, car.position.longitude), tmpPoint)
-                val cx = tmpPoint.x.toFloat()
-                val cy = tmpPoint.y.toFloat()
-                if (cx < -60 || cy < -60 || cx > canvas.width + 60 || cy > canvas.height + 60) continue
-
-                val bodyW = when (car.bodyStyle) {
-                    CarBodyStyle.COMPACT -> 9.0f * carScale
-                    CarBodyStyle.SEDAN -> 9.5f * carScale
-                    CarBodyStyle.SUV -> 10.6f * carScale
-                    CarBodyStyle.VAN -> 11.0f * carScale
+        // 0. Unselected alternative routes drawn underneath
+        if (!isCompactPip) {
+            altRouteOutlinePaint.strokeWidth = baseStroke * 1.15f
+            altRouteCorePaint.strokeWidth = baseStroke * 0.7f
+            for (alt in alternativeRoutes) {
+                if (alt.id == currentRoute?.id || alt.polyline.size < 2) continue
+                path.reset()
+                alt.polyline.forEachIndexed { idx, pt ->
+                    proj.toPixels(GeoPoint(pt.latitude, pt.longitude), tmpPoint)
+                    if (idx == 0) path.moveTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
+                    else path.lineTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
                 }
-                val bodyL = when (car.bodyStyle) {
-                    CarBodyStyle.COMPACT -> 15.5f * carScale
-                    CarBodyStyle.SEDAN -> 18.5f * carScale
-                    CarBodyStyle.SUV -> 20.0f * carScale
-                    CarBodyStyle.VAN -> 22.0f * carScale
-                }
-                val r = 3.2f * carScale
+                canvas.drawPath(path, altRouteOutlinePaint)
+                canvas.drawPath(path, altRouteCorePaint)
 
-                carBodyPaint.color = when (car.severity) {
-                    TrafficSeverity.STANDSTILL -> Color.rgb(255, 86, 86)
-                    TrafficSeverity.HEAVY -> Color.rgb(255, 128, 92)
-                    TrafficSeverity.MODERATE -> Color.rgb(255, 206, 86)
-                    TrafficSeverity.FREE -> Color.rgb(230, 240, 250)
-                }
-
-                canvas.save()
-                canvas.translate(cx, cy)
-                canvas.rotate(car.bearingDeg - mapView.mapOrientation)
-
-                // Drop shadow
-                tmpRect.set(-bodyW / 2f + 1.5f, -bodyL / 2f + 2f, bodyW / 2f + 1.5f, bodyL / 2f + 2f)
-                canvas.drawRoundRect(tmpRect, r, r, carShadowPaint)
-
-                // Car body
-                tmpRect.set(-bodyW / 2f, -bodyL / 2f, bodyW / 2f, bodyL / 2f)
-                canvas.drawRoundRect(tmpRect, r, r, carBodyPaint)
-                canvas.drawRoundRect(tmpRect, r, r, carStrokePaint)
-
-                // Windshield & rear glass
-                tmpRect.set(-bodyW * 0.36f, -bodyL * 0.24f, bodyW * 0.36f, bodyL * 0.02f)
-                canvas.drawRoundRect(tmpRect, r * 0.5f, r * 0.5f, windshieldPaint)
-                tmpRect.set(-bodyW * 0.33f, bodyL * 0.16f, bodyW * 0.33f, bodyL * 0.32f)
-                canvas.drawRoundRect(tmpRect, r * 0.4f, r * 0.4f, windshieldPaint)
-
-                // Headlights (front = -Y)
-                val hl = 1.6f * carScale
-                canvas.drawCircle(-bodyW * 0.28f, -bodyL * 0.46f, hl, headLightPaint)
-                canvas.drawCircle(bodyW * 0.28f, -bodyL * 0.46f, hl, headLightPaint)
-
-                // Red brake lights (rear = +Y)
-                if (car.isBraking) {
-                    canvas.drawCircle(-bodyW * 0.28f, bodyL * 0.47f, hl * 1.9f, brakeGlowPaint)
-                    canvas.drawCircle(bodyW * 0.28f, bodyL * 0.47f, hl * 1.9f, brakeGlowPaint)
-                }
-                canvas.drawCircle(-bodyW * 0.28f, bodyL * 0.47f, hl * 1.05f, brakeLightPaint)
-                canvas.drawCircle(bodyW * 0.28f, bodyL * 0.47f, hl * 1.05f, brakeLightPaint)
-
-                canvas.restore()
-            }
-        }
-
-        // 4. Jam severity pill labels on main map
-        if (!isCompactPip && mapView.zoomLevelDouble >= 12.2) {
-            badgeTextPaint.textSize = 11.5f * density
-            for (seg in currentRoute.trafficSegments) {
-                if (seg.severity == TrafficSeverity.FREE || seg.severity == TrafficSeverity.MODERATE) continue
-                val midPt = seg.points[seg.points.size / 2]
-                proj.toPixels(GeoPoint(midPt.latitude, midPt.longitude), tmpPoint)
-                val label = "Пробка · +${seg.delayMinutes} мин"
+                // Small time label pill at midpoint of alternative route
+                val mid = alt.polyline[alt.polyline.size / 2]
+                proj.toPixels(GeoPoint(mid.latitude, mid.longitude), tmpPoint)
+                badgeTextPaint.textSize = 11f * density
+                val label = "${alt.estimatedMinutes} мин"
                 val textW = badgeTextPaint.measureText(label)
-                val padH = 9f * density
-                val padV = 5f * density
+                val padH = 8f * density
                 val bx = tmpPoint.x.toFloat() - textW / 2f - padH
-                val by = tmpPoint.y.toFloat() - 34f * density
-                tmpRect.set(bx, by, bx + textW + padH * 2, by + 22f * density + padV * 0.5f)
-                badgeStrokePaint.color = if (seg.severity == TrafficSeverity.STANDSTILL) {
-                    Color.rgb(255, 59, 63)
-                } else {
-                    Color.rgb(255, 130, 60)
-                }
-                canvas.drawRoundRect(tmpRect, 14f * density, 14f * density, badgeBgPaint)
-                canvas.drawRoundRect(tmpRect, 14f * density, 14f * density, badgeStrokePaint)
-                canvas.drawText(label, bx + padH, by + 16f * density, badgeTextPaint)
+                val by = tmpPoint.y.toFloat() - 12f * density
+                tmpRect.set(bx, by, bx + textW + padH * 2, by + 22f * density)
+                badgeStrokePaint.color = Color.rgb(118, 152, 188)
+                canvas.drawRoundRect(tmpRect, 12f * density, 12f * density, badgeBgPaint)
+                canvas.drawRoundRect(tmpRect, 12f * density, 12f * density, badgeStrokePaint)
+                canvas.drawText(label, bx + padH, by + 15f * density, badgeTextPaint)
             }
         }
 
-        // 5. Destination pin
-        val dest = currentRoute.polyline.lastOrNull()
-        if (dest != null) {
-            proj.toPixels(GeoPoint(dest.latitude, dest.longitude), tmpPoint)
-            val r = (if (isCompactPip) 6f else 10f) * density
-            canvas.drawCircle(tmpPoint.x.toFloat(), tmpPoint.y.toFloat(), r, destOuterPaint)
-            canvas.drawCircle(tmpPoint.x.toFloat(), tmpPoint.y.toFloat(), r * 0.45f, destInnerPaint)
+        if (currentRoute != null) {
+            // 1. Selected route glow + cyan core
+            if (currentRoute.polyline.size >= 2) {
+                path.reset()
+                currentRoute.polyline.forEachIndexed { idx, pt ->
+                    proj.toPixels(GeoPoint(pt.latitude, pt.longitude), tmpPoint)
+                    if (idx == 0) path.moveTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
+                    else path.lineTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
+                }
+                routeGlowPaint.strokeWidth = baseStroke * 2.0f
+                routeCorePaint.strokeWidth = baseStroke * 0.9f
+                canvas.drawPath(path, routeGlowPaint)
+                canvas.drawPath(path, routeCorePaint)
+            }
+
+            // 2. Traffic jam severity ribbons over the selected route
+            for (seg in currentRoute.trafficSegments) {
+                if (seg.points.size < 2) continue
+                path.reset()
+                seg.points.forEachIndexed { idx, pt ->
+                    proj.toPixels(GeoPoint(pt.latitude, pt.longitude), tmpPoint)
+                    if (idx == 0) path.moveTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
+                    else path.lineTo(tmpPoint.x.toFloat(), tmpPoint.y.toFloat())
+                }
+                trafficPaint.color = when (seg.severity) {
+                    TrafficSeverity.FREE -> Color.rgb(47, 209, 107)
+                    TrafficSeverity.MODERATE -> Color.rgb(255, 170, 34)
+                    TrafficSeverity.HEAVY -> Color.rgb(255, 59, 63)
+                    TrafficSeverity.STANDSTILL -> Color.rgb(200, 29, 37)
+                }
+                trafficPaint.strokeWidth = if (seg.severity == TrafficSeverity.FREE) baseStroke * 0.85f else baseStroke * 1.15f
+                canvas.drawPath(path, trafficPaint)
+            }
+
+            // 3. Dynamic stylized car icons strictly inside traffic jams
+            if (showTrafficCars) {
+                val zoomScale = ((mapView.zoomLevelDouble - 11.5) / 4.5).coerceIn(0.65, 1.35).toFloat()
+                val carScale = (if (isCompactPip) 0.72f else 1.0f) * density * zoomScale
+
+                for (car in jamCars) {
+                    proj.toPixels(GeoPoint(car.position.latitude, car.position.longitude), tmpPoint)
+                    val cx = tmpPoint.x.toFloat()
+                    val cy = tmpPoint.y.toFloat()
+                    if (cx < -60 || cy < -60 || cx > canvas.width + 60 || cy > canvas.height + 60) continue
+
+                    val bodyW = when (car.bodyStyle) {
+                        CarBodyStyle.COMPACT -> 9.0f * carScale
+                        CarBodyStyle.SEDAN -> 9.5f * carScale
+                        CarBodyStyle.SUV -> 10.6f * carScale
+                        CarBodyStyle.VAN -> 11.0f * carScale
+                    }
+                    val bodyL = when (car.bodyStyle) {
+                        CarBodyStyle.COMPACT -> 15.5f * carScale
+                        CarBodyStyle.SEDAN -> 18.5f * carScale
+                        CarBodyStyle.SUV -> 20.0f * carScale
+                        CarBodyStyle.VAN -> 22.0f * carScale
+                    }
+                    val r = 3.2f * carScale
+
+                    carBodyPaint.color = when (car.severity) {
+                        TrafficSeverity.STANDSTILL -> Color.rgb(255, 86, 86)
+                        TrafficSeverity.HEAVY -> Color.rgb(255, 128, 92)
+                        TrafficSeverity.MODERATE -> Color.rgb(255, 206, 86)
+                        TrafficSeverity.FREE -> Color.rgb(230, 240, 250)
+                    }
+
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(car.bearingDeg - mapView.mapOrientation)
+
+                    tmpRect.set(-bodyW / 2f + 1.5f, -bodyL / 2f + 2f, bodyW / 2f + 1.5f, bodyL / 2f + 2f)
+                    canvas.drawRoundRect(tmpRect, r, r, carShadowPaint)
+
+                    tmpRect.set(-bodyW / 2f, -bodyL / 2f, bodyW / 2f, bodyL / 2f)
+                    canvas.drawRoundRect(tmpRect, r, r, carBodyPaint)
+                    canvas.drawRoundRect(tmpRect, r, r, carStrokePaint)
+
+                    tmpRect.set(-bodyW * 0.36f, -bodyL * 0.24f, bodyW * 0.36f, bodyL * 0.02f)
+                    canvas.drawRoundRect(tmpRect, r * 0.5f, r * 0.5f, windshieldPaint)
+                    tmpRect.set(-bodyW * 0.33f, bodyL * 0.16f, bodyW * 0.33f, bodyL * 0.32f)
+                    canvas.drawRoundRect(tmpRect, r * 0.4f, r * 0.4f, windshieldPaint)
+
+                    val hl = 1.6f * carScale
+                    canvas.drawCircle(-bodyW * 0.28f, -bodyL * 0.46f, hl, headLightPaint)
+                    canvas.drawCircle(bodyW * 0.28f, -bodyL * 0.46f, hl, headLightPaint)
+
+                    if (car.isBraking) {
+                        canvas.drawCircle(-bodyW * 0.28f, bodyL * 0.47f, hl * 1.9f, brakeGlowPaint)
+                        canvas.drawCircle(bodyW * 0.28f, bodyL * 0.47f, hl * 1.9f, brakeGlowPaint)
+                    }
+                    canvas.drawCircle(-bodyW * 0.28f, bodyL * 0.47f, hl * 1.05f, brakeLightPaint)
+                    canvas.drawCircle(bodyW * 0.28f, bodyL * 0.47f, hl * 1.05f, brakeLightPaint)
+
+                    canvas.restore()
+                }
+            }
+
+            // 4. Jam severity pill labels on main map
+            if (!isCompactPip && mapView.zoomLevelDouble >= 11.8) {
+                badgeTextPaint.textSize = 11.5f * density
+                for (seg in currentRoute.trafficSegments) {
+                    if (seg.severity == TrafficSeverity.FREE || seg.severity == TrafficSeverity.MODERATE) continue
+                    val midPt = seg.points[seg.points.size / 2]
+                    proj.toPixels(GeoPoint(midPt.latitude, midPt.longitude), tmpPoint)
+                    val label = "Пробка · +${seg.delayMinutes} мин"
+                    val textW = badgeTextPaint.measureText(label)
+                    val padH = 9f * density
+                    val padV = 5f * density
+                    val bx = tmpPoint.x.toFloat() - textW / 2f - padH
+                    val by = tmpPoint.y.toFloat() - 34f * density
+                    tmpRect.set(bx, by, bx + textW + padH * 2, by + 22f * density + padV * 0.5f)
+                    badgeStrokePaint.color = if (seg.severity == TrafficSeverity.STANDSTILL) {
+                        Color.rgb(255, 59, 63)
+                    } else {
+                        Color.rgb(255, 130, 60)
+                    }
+                    canvas.drawRoundRect(tmpRect, 14f * density, 14f * density, badgeBgPaint)
+                    canvas.drawRoundRect(tmpRect, 14f * density, 14f * density, badgeStrokePaint)
+                    canvas.drawText(label, bx + padH, by + 16f * density, badgeTextPaint)
+                }
+            }
+
+            // 5. Destination pin
+            val dest = currentRoute.polyline.lastOrNull()
+            if (dest != null) {
+                proj.toPixels(GeoPoint(dest.latitude, dest.longitude), tmpPoint)
+                val r = (if (isCompactPip) 6f else 10f) * density
+                canvas.drawCircle(tmpPoint.x.toFloat(), tmpPoint.y.toFloat(), r, destOuterPaint)
+                canvas.drawCircle(tmpPoint.x.toFloat(), tmpPoint.y.toFloat(), r * 0.45f, destInnerPaint)
+            }
         }
 
         // 6. User navigation arrow puck
@@ -289,6 +334,7 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
 @Composable
 fun TrafficMapView(
     route: NavRoute?,
+    alternativeRoutes: List<NavRoute> = emptyList(),
     jamCars: List<JamCar>,
     showTrafficCars: Boolean,
     userPosition: LatLngPoint,
@@ -296,13 +342,15 @@ fun TrafficMapView(
     darkMap: Boolean,
     followUser: Boolean,
     recenterTrigger: Int,
+    fitRouteTrigger: Int = 0,
+    onUserPannedMap: () -> Unit = {},
     isCompactPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnUserPanned by rememberUpdatedState(onUserPannedMap)
 
-    // Configure osmdroid cache strictly in app cacheDir (no storage permissions needed!)
     remember {
         val cfg = Configuration.getInstance()
         cfg.userAgentValue = context.packageName
@@ -313,7 +361,6 @@ fun TrafficMapView(
 
     val overlay = remember { RouteAndTrafficCarsOverlay() }
     val darkMatrixFilter = remember {
-        // Sleek dark slate automotive night filter for OpenStreetMap tiles
         val invert = floatArrayOf(
             -0.88f, 0f, 0f, 0f, 232f,
             0f, -0.84f, 0f, 0f, 238f,
@@ -330,12 +377,35 @@ fun TrafficMapView(
             isTilesScaledToDpi = true
             minZoomLevel = 4.0
             maxZoomLevel = 19.5
-            controller.setZoom(if (isCompactPip) 15.2 else 14.3)
+            controller.setZoom(if (isCompactPip) 15.2 else 13.4)
             controller.setCenter(GeoPoint(userPosition.latitude, userPosition.longitude))
             setBuiltInZoomControls(false)
             overlays.add(overlay)
             if (isCompactPip) {
                 setOnTouchListener { _, _ -> true }
+            } else {
+                var downX = 0f
+                var downY = 0f
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.x
+                            downY = event.y
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = event.x - downX
+                            val dy = event.y - downY
+                            if (dx * dx + dy * dy > 144f) {
+                                latestOnUserPanned()
+                            }
+                        }
+                        MotionEvent.ACTION_POINTER_DOWN -> {
+                            latestOnUserPanned()
+                        }
+                    }
+                    // Return false so MapView still processes pan/pinch-zoom gestures normally
+                    false
+                }
             }
         }
     }
@@ -355,19 +425,55 @@ fun TrafficMapView(
         }
     }
 
-    LaunchedEffect(recenterTrigger, route?.id) {
-        val target = if (followUser) userPosition else route?.polyline?.firstOrNull() ?: userPosition
-        mapView.controller.animateTo(
-            GeoPoint(target.latitude, target.longitude),
-            if (isCompactPip) 15.2 else 14.6,
-            600L,
-        )
+    // Recenter smoothly only when explicitly requested
+    LaunchedEffect(recenterTrigger) {
+        if (recenterTrigger > 0 && !isCompactPip) {
+            mapView.controller.animateTo(
+                GeoPoint(userPosition.latitude, userPosition.longitude),
+                15.0,
+                550L,
+            )
+        }
+    }
+
+    // Frame all alternative routes in view so the driver can visually inspect & compare them
+    LaunchedEffect(fitRouteTrigger) {
+        if (isCompactPip) return@LaunchedEffect
+        val allPoints = buildList {
+            alternativeRoutes.forEach { addAll(it.polyline) }
+            if (isEmpty() && route != null) addAll(route.polyline)
+        }
+        if (allPoints.size >= 2) {
+            val minLat = allPoints.minOf { it.latitude }
+            val maxLat = allPoints.maxOf { it.latitude }
+            val minLon = allPoints.minOf { it.longitude }
+            val maxLon = allPoints.maxOf { it.longitude }
+            val padLat = ((maxLat - minLat) * 0.34).coerceAtLeast(0.004)
+            val padLon = ((maxLon - minLon) * 0.22).coerceAtLeast(0.004)
+            val bbox = BoundingBox(
+                maxLat + padLat,
+                maxLon + padLon,
+                minLat - padLat,
+                minLon - padLon,
+            )
+            mapView.post {
+                runCatching { mapView.zoomToBoundingBox(bbox, true) }
+            }
+        }
+    }
+
+    // Follow user ONLY when actively following (free panning never snaps back!)
+    LaunchedEffect(userPosition, followUser) {
+        if ((followUser || isCompactPip) && !mapView.isAnimating) {
+            mapView.controller.setCenter(GeoPoint(userPosition.latitude, userPosition.longitude))
+        }
     }
 
     AndroidView(
         factory = { mapView },
         update = { mv ->
             overlay.route = route
+            overlay.alternativeRoutes = alternativeRoutes
             overlay.jamCars = jamCars
             overlay.showTrafficCars = showTrafficCars
             overlay.userPosition = userPosition
@@ -375,10 +481,6 @@ fun TrafficMapView(
             overlay.isCompactPip = isCompactPip
 
             mv.overlayManager.tilesOverlay.setColorFilter(if (darkMap) darkMatrixFilter else null)
-
-            if (followUser || isCompactPip) {
-                mv.controller.setCenter(GeoPoint(userPosition.latitude, userPosition.longitude))
-            }
             mv.invalidate()
         },
         modifier = modifier,

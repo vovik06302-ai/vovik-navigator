@@ -73,6 +73,8 @@ data class NavRoute(
     val id: String,
     val title: String,
     val destinationName: String,
+    val routeTag: String = "Быстрый",
+    val isFastest: Boolean = false,
     val polyline: List<LatLngPoint>,
     val maneuvers: List<RouteManeuver>,
     val trafficSegments: List<TrafficSegment>,
