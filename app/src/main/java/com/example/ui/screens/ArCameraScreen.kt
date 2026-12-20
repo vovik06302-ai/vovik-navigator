@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -149,12 +150,19 @@ fun ArCameraScreen(
     }
 
     val isScanning = state.signScanState is SignScanUiState.Scanning
+    val arHeadingDeg = if (state.deviceOrientation.hasSensorData) {
+        state.deviceOrientation.azimuthDeg
+    } else {
+        state.userBearingDeg
+    }
+    val routePoints = state.route?.polyline.orEmpty()
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(CockpitVoid),
     ) {
+        val isLandscape = maxWidth > maxHeight
         if (state.hasCameraPermission) {
             // Live CameraX Preview
             AndroidView(
@@ -210,9 +218,11 @@ fun ArCameraScreen(
                 }
             }
 
-            // Live 3D AR Road Route Arrow Overlay
+            // Live 3D AR Road Route Corridor projected along real street waypoints
             ArRoadOverlay(
-                turnDeltaDeg = state.arTurnDeltaDeg,
+                routePolyline = routePoints,
+                userPosition = state.userPosition,
+                headingDeg = arHeadingDeg,
                 pitchDeg = state.deviceOrientation.pitchDeg,
                 trafficSeverity = state.currentTrafficSeverity,
                 isScanning = isScanning,
@@ -255,9 +265,11 @@ fun ArCameraScreen(
                     .fillMaxSize()
                     .background(CockpitVoid.copy(alpha = 0.58f)),
             )
-            // Subtle preview of the AR route arrow geometry behind the prompt
+            // Subtle preview of the AR route corridor behind the prompt
             ArRoadOverlay(
-                turnDeltaDeg = state.arTurnDeltaDeg,
+                routePolyline = routePoints,
+                userPosition = state.userPosition,
+                headingDeg = arHeadingDeg,
                 pitchDeg = 0f,
                 trafficSeverity = state.currentTrafficSeverity,
                 isScanning = isScanning,
@@ -345,16 +357,18 @@ fun ArCameraScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
-                .align(Alignment.TopCenter)
+                .widthIn(max = if (isLandscape) 460.dp else 600.dp)
+                .align(if (isLandscape) Alignment.TopStart else Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp),
         ) {
-            ManeuverTopBanner(
-                maneuver = state.nextManeuver,
-                distanceMeters = state.distanceToManeuverMeters,
-            )
+            if (state.route != null) {
+                ManeuverTopBanner(
+                    maneuver = state.nextManeuver,
+                    distanceMeters = state.distanceToManeuverMeters,
+                )
+            }
 
             // Active Road Event / Speed Camera Alert Banner
             AnimatedVisibility(
@@ -449,12 +463,15 @@ fun ArCameraScreen(
             }
         }
 
-        // Corner PIP Mini-Map with live jam car icons (tap to return to full map)
+        // Corner PIP Mini-Map with live jam car icons (adapts cleanly for landscape)
+        val pipBottom = if (isLandscape) 86.dp else 104.dp
+        val pipWidth = if (isLandscape) 108.dp else 112.dp
+        val pipHeight = if (isLandscape) 84.dp else 118.dp
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 104.dp)
-                .size(width = 112.dp, height = 118.dp)
+                .padding(end = 14.dp, bottom = pipBottom)
+                .size(width = pipWidth, height = pipHeight)
                 .clip(RoundedCornerShape(18.dp))
                 .clickable(onClick = onBackToMap)
                 .testTag("ar_pip_minimap"),
@@ -466,6 +483,7 @@ fun ArCameraScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 TrafficMapView(
                     route = state.route,
+                    showAlternatives = false,
                     jamCars = state.jamCars,
                     showTrafficCars = true,
                     userPosition = state.userPosition,
@@ -486,7 +504,7 @@ fun ArCameraScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "${state.totalJamCarsCount} авто",
+                        text = if (state.route != null) "${state.totalJamCarsCount} авто" else "Карта",
                         style = MaterialTheme.typography.labelSmall,
                         color = RouteCyan,
                     )
@@ -502,7 +520,7 @@ fun ArCameraScreen(
             shadowElevation = 6.dp,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 234.dp),
+                .padding(end = 14.dp, bottom = pipBottom + pipHeight + 10.dp),
         ) {
             IconButton(
                 onClick = { showAddEventSheet = true },

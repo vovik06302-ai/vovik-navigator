@@ -15,79 +15,71 @@ import kotlin.random.Random
 
 private const val TAG = "RoutingRepository"
 
+data class RouteSearchResult(
+    val destinationName: String,
+    val destinationPoint: LatLngPoint,
+    val routes: List<NavRoute>,
+)
+
+/**
+ * Builds routes strictly along real road networks using OpenStreetMap OSRM routing servers.
+ * Contains ZERO built-in/preset routes and NEVER draws fake straight/offset fallback lines
+ * through buildings.
+ */
 class RoutingRepository {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
-
-    val presets: List<RoutePreset> = listOf(
-        RoutePreset(
-            id = "moscow_city",
-            title = "Москва-Сити",
-            subtitle = "Тверская ул. → Садовое кольцо → Пресненская наб.",
-            start = LatLngPoint(55.7578, 37.6156),
-            end = LatLngPoint(55.7495, 37.5371),
-            expectedTrafficScore = 7,
-        ),
-        RoutePreset(
-            id = "park_gorkogo",
-            title = "Парк Горького",
-            subtitle = "Красная пл. → Моховая → Крымский вал",
-            start = LatLngPoint(55.7539, 37.6208),
-            end = LatLngPoint(55.7299, 37.6012),
-            expectedTrafficScore = 6,
-        ),
-        RoutePreset(
-            id = "vdnh",
-            title = "ВДНХ",
-            subtitle = "Тверская → Садовое → Проспект Мира",
-            start = LatLngPoint(55.7558, 37.6173),
-            end = LatLngPoint(55.8294, 37.6327),
-            expectedTrafficScore = 8,
-        ),
-        RoutePreset(
-            id = "arbat",
-            title = "Новый Арбат",
-            subtitle = "Лубянка → Охотный Ряд → Новый Арбат",
-            start = LatLngPoint(55.7595, 37.6275),
-            end = LatLngPoint(55.7524, 37.5835),
-            expectedTrafficScore = 5,
-        ),
-    )
 
     suspend fun buildAlternativeRoutesToQuery(
         origin: LatLngPoint,
         query: String,
-    ): Result<List<NavRoute>> = withContext(Dispatchers.IO) {
+    ): Result<RouteSearchResult> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Введите адрес назначения"))
         }
-        val destination = geocodeNominatim(trimmed)
-            ?: return@withContext Result.failure(IllegalStateException("Адрес «$trimmed» не найден"))
-        Result.success(buildAlternativeRoutes(origin, destination, trimmed))
+        val geocoded = geocodeNominatim(trimmed)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Адрес «$trimmed» не найден. Уточните город и улицу.")
+            )
+        val routesResult = buildRealRoadRoutes(origin, geocoded.second, geocoded.first)
+        routesResult.map { routes ->
+            RouteSearchResult(
+                destinationName = geocoded.first,
+                destinationPoint = geocoded.second,
+                routes = routes,
+            )
+        }
     }
 
-    suspend fun buildAlternativeRoutes(
+    suspend fun buildAlternativeRoutesToPoint(
+        origin: LatLngPoint,
+        destination: LatLngPoint,
+        destinationName: String,
+    ): Result<List<NavRoute>> = withContext(Dispatchers.IO) {
+        buildRealRoadRoutes(origin, destination, destinationName)
+    }
+
+    private fun buildRealRoadRoutes(
         start: LatLngPoint,
         end: LatLngPoint,
         destinationName: String,
-    ): List<NavRoute> = withContext(Dispatchers.IO) {
-        val networkRoutes = fetchOsrmAlternativeRoutes(start, end, destinationName)
-        val combined = when {
-            networkRoutes.size >= 3 -> networkRoutes.take(3)
-            networkRoutes.isNotEmpty() -> {
-                val base = networkRoutes.toMutableList()
-                val extra = buildDerivedAlternativeRoutes(start, end, destinationName, startVariant = base.size)
-                while (base.size < 3 && extra.isNotEmpty()) {
-                    base.add(extra.removeAt(0))
-                }
-                base
+    ): Result<List<NavRoute>> {
+        val endpoints = listOf(
+            "https://router.project-osrm.org/route/v1/driving",
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving",
+        )
+        for (base in endpoints) {
+            val routes = fetchOsrmRoadRoutes(base, start, end, destinationName)
+            if (routes.isNotEmpty()) {
+                return Result.success(tagAndSortRoutes(routes.take(3)))
             }
-            else -> buildDerivedAlternativeRoutes(start, end, destinationName, startVariant = 0)
         }
-        tagAndSortRoutes(combined)
+        return Result.failure(
+            IllegalStateException("Не удалось построить маршрут по дорогам. Проверьте интернет-соединение.")
+        )
     }
 
     private fun tagAndSortRoutes(routes: List<NavRoute>): List<NavRoute> {
@@ -107,7 +99,7 @@ class RoutingRepository {
         }
     }
 
-    private fun geocodeNominatim(query: String): LatLngPoint? {
+    private fun geocodeNominatim(query: String): Pair<String, LatLngPoint>? {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ru&q=$encoded"
@@ -121,10 +113,12 @@ class RoutingRepository {
                 val arr = JSONArray(body)
                 if (arr.length() == 0) return null
                 val first = arr.getJSONObject(0)
-                LatLngPoint(
-                    latitude = first.getString("lat").toDouble(),
-                    longitude = first.getString("lon").toDouble(),
-                )
+                val lat = first.getString("lat").toDouble()
+                val lon = first.getString("lon").toDouble()
+                val shortName = first.optString("name")
+                    .ifBlank { first.optString("display_name").substringBefore(",") }
+                    .ifBlank { query }
+                shortName to LatLngPoint(lat, lon)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Geocoding failed for '$query'", e)
@@ -132,23 +126,29 @@ class RoutingRepository {
         }
     }
 
-    private fun fetchOsrmAlternativeRoutes(
+    private fun fetchOsrmRoadRoutes(
+        baseUrl: String,
         start: LatLngPoint,
         end: LatLngPoint,
         destinationName: String,
     ): List<NavRoute> {
         return try {
             val coords = "${start.longitude},${start.latitude};${end.longitude},${end.latitude}"
-            val url = "https://router.project-osrm.org/route/v1/driving/$coords" +
-                "?overview=full&geometries=geojson&steps=true&alternatives=3"
+            val url = "$baseUrl/$coords?overview=full&geometries=geojson&steps=true&alternatives=true"
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "PutARNavigator/1.0 (Android)")
                 .build()
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return emptyList()
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "OSRM $baseUrl returned HTTP ${response.code}")
+                    return emptyList()
+                }
                 val json = JSONObject(response.body?.string().orEmpty())
-                if (json.optString("code") != "Ok") return emptyList()
+                if (json.optString("code") != "Ok") {
+                    Log.w(TAG, "OSRM $baseUrl code=${json.optString("code")}")
+                    return emptyList()
+                }
                 val routesArr = json.optJSONArray("routes") ?: return emptyList()
                 val parsed = mutableListOf<NavRoute>()
                 for (rIdx in 0 until routesArr.length()) {
@@ -160,9 +160,10 @@ class RoutingRepository {
                         rawPoints.add(LatLngPoint(coord.getDouble(1), coord.getDouble(0)))
                     }
                     if (rawPoints.size < 2) continue
-                    val polyline = GeoUtils.densifyPolyline(rawPoints, stepMeters = 40.0)
+                    // Preserve real road turns accurately (densify only long straight road segments)
+                    val polyline = GeoUtils.densifyPolyline(rawPoints, stepMeters = 25.0)
                     val distance = route.getDouble("distance")
-                    val durationMin = max(2, (route.getDouble("duration") / 60.0).roundToInt())
+                    val durationMin = max(1, (route.getDouble("duration") / 60.0).roundToInt())
                     val maneuvers = parseOsrmManeuvers(route, polyline)
                     val traffic = buildTrafficSegments(polyline, variant = rIdx)
                     val trafficDelay = traffic.sumOf { it.delayMinutes }
@@ -189,14 +190,14 @@ class RoutingRepository {
                 parsed
             }
         } catch (e: Exception) {
-            Log.w(TAG, "OSRM alternative routes fetch failed; using local road geometry fallback", e)
+            Log.w(TAG, "OSRM fetch failed from $baseUrl", e)
             emptyList()
         }
     }
 
     private fun parseOsrmManeuvers(route: JSONObject, polyline: List<LatLngPoint>): List<RouteManeuver> {
         val result = mutableListOf<RouteManeuver>()
-        val legs = route.optJSONArray("legs") ?: return buildDerivedManeuvers(polyline)
+        val legs = route.optJSONArray("legs") ?: return buildManeuversFromGeometry(polyline)
         for (l in 0 until legs.length()) {
             val steps = legs.getJSONObject(l).optJSONArray("steps") ?: continue
             for (s in 0 until steps.length()) {
@@ -207,7 +208,7 @@ class RoutingRepository {
                 val loc = maneuver.getJSONArray("location")
                 val pt = LatLngPoint(loc.getDouble(1), loc.getDouble(0))
                 val idx = nearestPointIndex(polyline, pt)
-                val street = step.optString("name").ifBlank { "Центральная улица" }
+                val street = step.optString("name").trim().ifBlank { "Дорога" }
                 val mType = mapOsrmManeuver(typeStr, modStr)
                 val instruction = when (mType) {
                     ManeuverType.STRAIGHT -> "Двигайтесь прямо"
@@ -223,7 +224,7 @@ class RoutingRepository {
                 result.add(RouteManeuver(idx, polyline[idx], mType, instruction, street))
             }
         }
-        return if (result.isEmpty()) buildDerivedManeuvers(polyline) else result.sortedBy { it.pointIndex }
+        return if (result.isEmpty()) buildManeuversFromGeometry(polyline) else result.sortedBy { it.pointIndex }
     }
 
     private fun mapOsrmManeuver(type: String, modifier: String): ManeuverType {
@@ -240,72 +241,17 @@ class RoutingRepository {
         }
     }
 
-    private fun buildDerivedAlternativeRoutes(
-        start: LatLngPoint,
-        end: LatLngPoint,
-        destinationName: String,
-        startVariant: Int,
-    ): MutableList<NavRoute> {
-        val offsets = listOf(
-            Triple(0.0042, -0.0038, "Быстрый маршрут"),
-            Triple(-0.0055, 0.0052, "В объезд пробок"),
-            Triple(0.0085, 0.0045, "Через проспект"),
-        )
-        val out = mutableListOf<NavRoute>()
-        val dLat = end.latitude - start.latitude
-        val dLon = end.longitude - start.longitude
-        for (i in startVariant until offsets.size) {
-            val (latOff, lonOff, title) = offsets[i]
-            val mid1 = LatLngPoint(start.latitude + dLat * 0.28 + latOff * 0.7, start.longitude + dLon * 0.24 - lonOff * 0.5)
-            val mid2 = LatLngPoint(start.latitude + dLat * 0.56 + latOff, start.longitude + dLon * 0.52 + lonOff * 0.8)
-            val mid3 = LatLngPoint(start.latitude + dLat * 0.80 + latOff * 0.4, start.longitude + dLon * 0.82 + lonOff * 0.35)
-            val polyline = GeoUtils.densifyPolyline(listOf(start, mid1, mid2, mid3, end), stepMeters = 35.0)
-            val totalDist = GeoUtils.cumulativeDistances(polyline).lastOrNull() ?: 0.0
-            val traffic = buildTrafficSegments(polyline, variant = i)
-            val baseMin = max(3, (totalDist / 530.0).roundToInt())
-            val delayMin = traffic.sumOf { it.delayMinutes }
-            out.add(
-                NavRoute(
-                    id = "local_${i}_${System.currentTimeMillis()}",
-                    title = title,
-                    destinationName = destinationName,
-                    polyline = polyline,
-                    maneuvers = buildDerivedManeuvers(polyline),
-                    trafficSegments = traffic,
-                    totalDistanceMeters = totalDist,
-                    estimatedMinutes = baseMin + delayMin,
-                    trafficScore = computeTrafficScore(traffic),
-                    isFromNetwork = false,
-                )
-            )
-        }
-        return out
-    }
-
-    private fun buildDerivedManeuvers(polyline: List<LatLngPoint>): List<RouteManeuver> {
-        val streetNames = listOf(
-            "Тверская улица",
-            "Садовое кольцо",
-            "Новый Арбат",
-            "Пресненская набережная",
-            "Кутузовский проспект",
-            "Крымский вал",
-        )
+    private fun buildManeuversFromGeometry(polyline: List<LatLngPoint>): List<RouteManeuver> {
         val list = mutableListOf<RouteManeuver>()
         if (polyline.isEmpty()) return list
-        list.add(
-            RouteManeuver(0, polyline.first(), ManeuverType.STRAIGHT, "Двигайтесь прямо", streetNames.first())
-        )
-        val step = max(6, polyline.size / 6)
+        list.add(RouteManeuver(0, polyline.first(), ManeuverType.STRAIGHT, "Двигайтесь прямо", "Маршрут"))
+        val step = max(6, polyline.size / 8)
         var i = step
-        var nameIdx = 1
         while (i < polyline.lastIndex - 3) {
             val b1 = GeoUtils.bearingDegrees(polyline[(i - 2).coerceAtLeast(0)], polyline[i])
             val b2 = GeoUtils.bearingDegrees(polyline[i], polyline[(i + 3).coerceAtMost(polyline.lastIndex)])
             val type = GeoUtils.angleTurnType(b1, b2)
             if (type != ManeuverType.STRAIGHT) {
-                val street = streetNames[nameIdx % streetNames.size]
-                nameIdx++
                 list.add(
                     RouteManeuver(
                         pointIndex = i,
@@ -318,52 +264,39 @@ class RoutingRepository {
                             ManeuverType.SLIGHT_RIGHT -> "Держитесь правее"
                             else -> "Продолжайте движение"
                         },
-                        streetName = street,
+                        streetName = "Дорога",
                     )
                 )
             }
             i += step
         }
         list.add(
-            RouteManeuver(
-                polyline.lastIndex,
-                polyline.last(),
-                ManeuverType.ARRIVE,
-                "Пункт назначения",
-                "Прибытие",
-            )
+            RouteManeuver(polyline.lastIndex, polyline.last(), ManeuverType.ARRIVE, "Пункт назначения", "Прибытие")
         )
         return list
     }
 
-    /**
-     * Partition route into realistic traffic congestion zones varying by route variant
-     * so users can genuinely compare fast/free routes vs heavily jammed routes.
-     */
     fun buildTrafficSegments(polyline: List<LatLngPoint>, variant: Int = 0): List<TrafficSegment> {
         val n = polyline.size
         if (n < 10) return emptyList()
 
         val templates = when (variant % 3) {
-            // Variant 0: moderate/balanced (often fastest)
             0 -> listOf(
-                Triple(0.08, 0.22, TrafficSeverity.FREE),
-                Triple(0.22, 0.38, TrafficSeverity.MODERATE),
-                Triple(0.38, 0.56, TrafficSeverity.FREE),
-                Triple(0.56, 0.72, TrafficSeverity.HEAVY),
+                Triple(0.08, 0.24, TrafficSeverity.FREE),
+                Triple(0.24, 0.40, TrafficSeverity.MODERATE),
+                Triple(0.40, 0.58, TrafficSeverity.FREE),
+                Triple(0.58, 0.72, TrafficSeverity.HEAVY),
                 Triple(0.72, 0.94, TrafficSeverity.FREE),
             )
-            // Variant 1: lighter traffic bypass
             1 -> listOf(
-                Triple(0.06, 0.35, TrafficSeverity.FREE),
-                Triple(0.35, 0.52, TrafficSeverity.MODERATE),
-                Triple(0.52, 0.80, TrafficSeverity.FREE),
+                Triple(0.06, 0.36, TrafficSeverity.FREE),
+                Triple(0.36, 0.54, TrafficSeverity.MODERATE),
+                Triple(0.54, 0.80, TrafficSeverity.FREE),
                 Triple(0.80, 0.95, TrafficSeverity.MODERATE),
             )
-            // Variant 2: heavy jam downtown
             else -> listOf(
-                Triple(0.08, 0.24, TrafficSeverity.MODERATE),
-                Triple(0.24, 0.44, TrafficSeverity.HEAVY),
+                Triple(0.08, 0.25, TrafficSeverity.MODERATE),
+                Triple(0.25, 0.44, TrafficSeverity.HEAVY),
                 Triple(0.44, 0.58, TrafficSeverity.FREE),
                 Triple(0.58, 0.76, TrafficSeverity.STANDSTILL),
                 Triple(0.76, 0.96, TrafficSeverity.MODERATE),
@@ -372,8 +305,8 @@ class RoutingRepository {
 
         val jamLabels = listOf(
             "Затор перед перекрёстком",
-            "Плотный поток · ремонт полосы",
-            "Пробка · ДТП в правом ряду",
+            "Плотный поток",
+            "Пробка на участке",
             "Замедление перед светофором",
         )
 

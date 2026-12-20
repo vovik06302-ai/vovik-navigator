@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -43,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,16 +55,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.Intent
 import com.example.R
 import com.example.data.RoadSignType
 import com.example.data.SignSeverity
 import com.example.data.TrafficSeverity
+import com.example.sensors.TtsStatus
 import com.example.ui.NavigatorUiState
 import com.example.ui.NavigatorViewModel
 import com.example.ui.components.AddRoadEventSheet
@@ -96,6 +103,7 @@ fun SignsJournalScreen(
     onOpenArCamera: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var selectedFilter by remember { mutableStateOf(SignFilter.ALL) }
     var showAddEventSheet by remember { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale("ru", "RU")) }
@@ -129,7 +137,7 @@ fun SignsJournalScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 600.dp)
+                .widthIn(max = 760.dp)
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -164,6 +172,116 @@ fun SignsJournalScreen(
                                 contentDescription = stringResource(R.string.cd_clear_signs),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+
+            // Russian TextToSpeech Voice Alerts Control Card
+            item {
+                val voiceEnabled = state.settings.voiceAlertsEnabled
+                val ttsReady = state.ttsStatus == TtsStatus.READY
+                val statusLabel = when {
+                    !voiceEnabled -> "Озвучка выключена"
+                    state.ttsStatus == TtsStatus.INITIALIZING -> "Подключение русского голоса..."
+                    state.ttsStatus == TtsStatus.UNAVAILABLE -> "Русский пакет голоса не найден"
+                    else -> "Русский голос готов (камеры, знаки, повороты)"
+                }
+                val accentColor = when {
+                    !voiceEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                    state.ttsStatus == TtsStatus.UNAVAILABLE -> TrafficModerateAmber
+                    else -> RouteCyan
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = CockpitSurface,
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_alerts_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(accentColor.copy(alpha = 0.16f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (voiceEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                    contentDescription = stringResource(R.string.cd_voice_toggle),
+                                    tint = accentColor,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Голосовые подсказки",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = accentColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = voiceEnabled,
+                                onCheckedChange = { viewModel.toggleVoiceAlerts() },
+                                modifier = Modifier.testTag("voice_alerts_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = OnRouteCyan,
+                                    checkedTrackColor = RouteCyan,
+                                ),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = viewModel::testVoiceAlerts,
+                                enabled = ttsReady,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("test_voice_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, RouteCyan.copy(alpha = 0.6f)),
+                            ) {
+                                Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Проверить звук", maxLines = 1)
+                            }
+                            if (state.ttsStatus == TtsStatus.UNAVAILABLE) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("open_tts_settings_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, TrafficModerateAmber.copy(alpha = 0.7f)),
+                                ) {
+                                    Text("Настройки TTS", color = TrafficModerateAmber, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }

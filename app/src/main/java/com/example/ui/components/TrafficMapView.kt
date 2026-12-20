@@ -39,6 +39,7 @@ import java.io.File
 private class RouteAndTrafficCarsOverlay : Overlay() {
     var route: NavRoute? = null
     var alternativeRoutes: List<NavRoute> = emptyList()
+    var showAlternatives: Boolean = true
     var jamCars: List<JamCar> = emptyList()
     var roadEvents: List<RoadEvent> = emptyList()
     var showTrafficCars: Boolean = true
@@ -165,8 +166,8 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
         val density = mapView.context.resources.displayMetrics.density
         val baseStroke = if (isCompactPip) 6f * density else 9.5f * density
 
-        // 0. Unselected alternative routes drawn underneath
-        if (!isCompactPip) {
+        // 0. Unselected alternative routes drawn underneath ONLY while comparing routes
+        if (!isCompactPip && showAlternatives) {
             altRouteOutlinePaint.strokeWidth = baseStroke * 1.15f
             altRouteCorePaint.strokeWidth = baseStroke * 0.7f
             for (alt in alternativeRoutes) {
@@ -398,6 +399,7 @@ private class RouteAndTrafficCarsOverlay : Overlay() {
 fun TrafficMapView(
     route: NavRoute?,
     alternativeRoutes: List<NavRoute> = emptyList(),
+    showAlternatives: Boolean = true,
     jamCars: List<JamCar>,
     roadEvents: List<RoadEvent> = emptyList(),
     showTrafficCars: Boolean,
@@ -506,7 +508,9 @@ fun TrafficMapView(
     LaunchedEffect(fitRouteTrigger) {
         if (isCompactPip) return@LaunchedEffect
         val allPoints = buildList {
-            alternativeRoutes.forEach { addAll(it.polyline) }
+            if (showAlternatives) {
+                alternativeRoutes.forEach { addAll(it.polyline) }
+            }
             if (isEmpty() && route != null) addAll(route.polyline)
         }
         if (allPoints.size >= 2) {
@@ -540,6 +544,7 @@ fun TrafficMapView(
         update = { mv ->
             overlay.route = route
             overlay.alternativeRoutes = alternativeRoutes
+            overlay.showAlternatives = showAlternatives
             overlay.jamCars = jamCars
             overlay.roadEvents = roadEvents
             overlay.showTrafficCars = showTrafficCars

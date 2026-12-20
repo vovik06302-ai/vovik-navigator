@@ -2,6 +2,7 @@ package com.example.sensors
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Location
 import android.os.Looper
 import com.example.data.LatLngPoint
 import com.google.android.gms.location.LocationCallback
@@ -24,36 +25,61 @@ class LocationTracker(context: Context) {
     private val fusedClient = LocationServices.getFusedLocationProviderClient(context)
 
     @SuppressLint("MissingPermission")
-    fun locationUpdates(intervalMs: Long = 1500L): Flow<GpsReading> = callbackFlow {
+    fun locationUpdates(intervalMs: Long = 1200L): Flow<GpsReading> = callbackFlow {
+        var previousLocation: Location? = null
+
+        fun toReading(loc: Location): GpsReading {
+            val prev = previousLocation
+            val computedSpeedMps: Float = when {
+                loc.hasSpeed() && loc.speed >= 0f -> loc.speed
+                prev != null -> {
+                    val dtSec = (loc.time - prev.time) / 1000f
+                    if (dtSec in 0.4f..15f) {
+                        val distM = prev.distanceTo(loc)
+                        if (distM > loc.accuracy.coerceAtMost(12f) * 0.6f) {
+                            (distM / dtSec).coerceIn(0f, 70f)
+                        } else {
+                            0f
+                        }
+                    } else {
+                        0f
+                    }
+                }
+                else -> 0f
+            }
+            val rawSpeedKmh = computedSpeedMps * 3.6f
+            val speedKmh = if (rawSpeedKmh < 1.5f) 0f else rawSpeedKmh.coerceAtMost(240f)
+
+            val bearing = when {
+                loc.hasBearing() && loc.bearing != 0f -> loc.bearing
+                prev != null && prev.distanceTo(loc) > 3f -> (prev.bearingTo(loc) + 360f) % 360f
+                else -> 0f
+            }
+
+            previousLocation = loc
+            return GpsReading(
+                point = LatLngPoint(loc.latitude, loc.longitude),
+                speedKmh = speedKmh,
+                bearingDeg = bearing,
+                accuracyMeters = loc.accuracy,
+            )
+        }
+
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-            .setMinUpdateIntervalMillis(800L)
+            .setMinUpdateIntervalMillis(600L)
             .build()
 
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
-                trySend(
-                    GpsReading(
-                        point = LatLngPoint(loc.latitude, loc.longitude),
-                        speedKmh = (loc.speed * 3.6f).coerceAtLeast(0f),
-                        bearingDeg = if (loc.hasBearing()) loc.bearing else 0f,
-                        accuracyMeters = loc.accuracy,
-                    )
-                )
+                trySend(toReading(loc))
             }
         }
 
         try {
             fusedClient.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null) {
-                    trySend(
-                        GpsReading(
-                            point = LatLngPoint(loc.latitude, loc.longitude),
-                            speedKmh = (loc.speed * 3.6f).coerceAtLeast(0f),
-                            bearingDeg = if (loc.hasBearing()) loc.bearing else 0f,
-                            accuracyMeters = loc.accuracy,
-                        )
-                    )
+                    trySend(toReading(loc))
                 }
             }
             fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())

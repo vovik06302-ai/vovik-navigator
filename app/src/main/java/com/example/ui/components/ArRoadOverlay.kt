@@ -17,19 +17,35 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import com.example.data.GeoUtils
+import com.example.data.LatLngPoint
 import com.example.data.TrafficSeverity
 import com.example.ui.theme.RouteCyan
 import com.example.ui.theme.TrafficFreeGreen
 import com.example.ui.theme.TrafficHeavyRed
 import com.example.ui.theme.TrafficModerateAmber
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.tan
+
+private data class ProjectedSample(
+    val x: Float,
+    val y: Float,
+    val halfWidthPx: Float,
+    val depthMeters: Double,
+)
 
 /**
- * Sensor-reactive 3D perspective AR road route ribbon and stepping chevron arrows
- * projected over the live CameraX road preview.
+ * Projects the ACTUAL upcoming road route polyline points onto the live CameraX
+ * road preview using device heading and pitch, creating a realistic AR road ribbon
+ * that follows real street turns and curves instead of a generic static arrow.
  */
 @Composable
 fun ArRoadOverlay(
-    turnDeltaDeg: Float,
+    routePolyline: List<LatLngPoint>,
+    userPosition: LatLngPoint,
+    headingDeg: Float,
     pitchDeg: Float,
     trafficSeverity: TrafficSeverity,
     isScanning: Boolean,
@@ -55,141 +71,227 @@ fun ArRoadOverlay(
         val w = size.width
         val h = size.height
 
-        // Horizon responds gently to phone pitch angle (-25..+25 deg clamped)
-        val pitchOffset = (pitchDeg.coerceIn(-25f, 25f) / 25f) * (h * 0.08f)
-        val horizonY = (h * 0.44f + pitchOffset).coerceIn(h * 0.30f, h * 0.56f)
-        val bottomY = h * 0.94f
-        val laneCenterBottom = w * 0.50f
-        // Curve target shifts horizontally based on turn angle to next maneuver
-        val curveShift = (turnDeltaDeg.coerceIn(-75f, 75f) / 75f) * (w * 0.36f)
-        val horizonCenterX = laneCenterBottom + curveShift
+        // Horizon responds smoothly to phone pitch angle (-25..+25 deg)
+        val pitchOffset = (pitchDeg.coerceIn(-25f, 25f) / 25f) * (h * 0.10f)
+        val horizonY = (h * 0.44f + pitchOffset).coerceIn(h * 0.28f, h * 0.58f)
 
-        // Subtle curved road carpet polygon with depth gradient
-        val bottomHalfW = w * 0.28f
-        val topHalfW = w * 0.045f
-
-        val carpetPath = Path().apply {
-            moveTo(laneCenterBottom - bottomHalfW, bottomY)
-            quadraticTo(
-                laneCenterBottom - bottomHalfW * 0.42f + curveShift * 0.35f,
-                (bottomY + horizonY) * 0.52f,
-                horizonCenterX - topHalfW,
-                horizonY,
-            )
-            lineTo(horizonCenterX + topHalfW, horizonY)
-            quadraticTo(
-                laneCenterBottom + bottomHalfW * 0.42f + curveShift * 0.35f,
-                (bottomY + horizonY) * 0.52f,
-                laneCenterBottom + bottomHalfW,
-                bottomY,
-            )
-            close()
-        }
-
-        drawPath(
-            path = carpetPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    ribbonColor.copy(alpha = 0.04f),
-                    ribbonColor.copy(alpha = 0.24f),
-                    ribbonColor.copy(alpha = 0.42f),
-                ),
-                startY = horizonY,
-                endY = bottomY,
-            ),
-        )
-
-        // Glowing lane guide edges
-        val leftEdge = Path().apply {
-            moveTo(laneCenterBottom - bottomHalfW, bottomY)
-            quadraticTo(
-                laneCenterBottom - bottomHalfW * 0.42f + curveShift * 0.35f,
-                (bottomY + horizonY) * 0.52f,
-                horizonCenterX - topHalfW,
-                horizonY,
-            )
-        }
-        val rightEdge = Path().apply {
-            moveTo(laneCenterBottom + bottomHalfW, bottomY)
-            quadraticTo(
-                laneCenterBottom + bottomHalfW * 0.42f + curveShift * 0.35f,
-                (bottomY + horizonY) * 0.52f,
-                horizonCenterX + topHalfW,
-                horizonY,
-            )
-        }
-        drawPath(leftEdge, color = ribbonColor.copy(alpha = 0.78f), style = Stroke(width = 5f, cap = StrokeCap.Round))
-        drawPath(rightEdge, color = ribbonColor.copy(alpha = 0.78f), style = Stroke(width = 5f, cap = StrokeCap.Round))
-
-        // 5 perspective stepping chevron arrows flowing toward the horizon
-        val chevronCount = 5
-        for (i in 0 until chevronCount) {
-            val tRaw = (i.toFloat() / chevronCount + flowPhase / chevronCount) % 1f
-            // Perspective foreshortening: quadratic interpolation concentrates arrows closer to horizon
-            val p = tRaw * tRaw
-            val y = horizonY + (bottomY - horizonY) * p
-            val cx = horizonCenterX + (laneCenterBottom - horizonCenterX) * p
-            val halfSpan = (w * 0.042f) + (w * 0.165f) * p
-            val height = (h * 0.014f) + (h * 0.052f) * p
-            val strokeW = 3f + 9f * p
-            val alpha = (0.18f + 0.82f * p) * if (tRaw < 0.08f) tRaw / 0.08f else 1f
-
-            // Direction tilt along the road turn curve
-            val tiltX = (curveShift * 0.18f) * (1f - p * 0.5f)
-            val chevron = Path().apply {
-                moveTo(cx - halfSpan, y + height)
-                lineTo(cx + tiltX, y)
-                lineTo(cx + halfSpan, y + height)
+        if (routePolyline.size >= 2) {
+            // Find nearest point on the real road route to the driver
+            var startIdx = 0
+            var bestDist = Double.MAX_VALUE
+            for (i in routePolyline.indices) {
+                val d = GeoUtils.distanceMeters(userPosition, routePolyline[i])
+                if (d < bestDist) {
+                    bestDist = d
+                    startIdx = i
+                }
             }
-            // Outer glow
-            drawPath(
-                path = chevron,
-                color = ribbonColor.copy(alpha = alpha * 0.35f),
-                style = Stroke(width = strokeW * 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+
+            // Collect upcoming road points up to 240 m ahead
+            val upcoming = mutableListOf<LatLngPoint>()
+            upcoming.add(routePolyline[startIdx])
+            var accumDist = 0.0
+            for (i in (startIdx + 1) until routePolyline.size) {
+                val prev = routePolyline[i - 1]
+                val next = routePolyline[i]
+                accumDist += GeoUtils.distanceMeters(prev, next)
+                upcoming.add(next)
+                if (accumDist >= 240.0) break
+            }
+
+            // Project road waypoints into camera-space (forward/right meters relative to heading)
+            val isLandscape = w > h
+            val hFovDeg = if (isLandscape) 66.0 else 48.0
+            val focalPx = (w * 0.5) / tan(Math.toRadians(hFovDeg / 2.0))
+            val camHeightM = 1.65
+            val headingRad = Math.toRadians(headingDeg.toDouble())
+            val sinH = sin(headingRad)
+            val cosH = cos(headingRad)
+            val latRad = Math.toRadians(userPosition.latitude)
+            val metersPerDegLat = 111_132.0
+            val metersPerDegLon = 111_320.0 * cos(latRad)
+            val roadHalfWidthM = 2.1
+
+            val samples = mutableListOf<ProjectedSample>()
+            for (pt in upcoming) {
+                val northM = (pt.latitude - userPosition.latitude) * metersPerDegLat
+                val eastM = (pt.longitude - userPosition.longitude) * metersPerDegLon
+                val forwardM = northM * cosH + eastM * sinH
+                val rightM = -northM * sinH + eastM * cosH
+
+                // If user is stationary far from start or heading differs widely, clamp min forward depth gently
+                if (forwardM < 4.0) continue
+
+                val screenX = (w * 0.5 + (rightM / forwardM) * focalPx).toFloat()
+                val screenY = (horizonY + (camHeightM / forwardM) * focalPx * 2.2).toFloat()
+                val halfW = ((roadHalfWidthM / forwardM) * focalPx).toFloat().coerceIn(5f, w * 0.34f)
+                samples.add(
+                    ProjectedSample(
+                        x = screenX.coerceIn(-w * 0.45f, w * 1.45f),
+                        y = screenY.coerceIn(horizonY - 2f, h * 1.05f),
+                        halfWidthPx = halfW,
+                        depthMeters = forwardM,
+                    )
+                )
+            }
+
+            // If user is currently facing completely away from the route (e.g., indoors/testing),
+            // project a gentle directional guide toward the real next road bearing so screen isn't empty
+            val pathSamples = if (samples.size >= 2) {
+                samples.sortedByDescending { it.depthMeters } // far -> near
+            } else {
+                val targetPt = upcoming.getOrNull(1.coerceAtMost(upcoming.lastIndex)) ?: routePolyline.last()
+                val targetBearing = GeoUtils.bearingDegrees(userPosition, targetPt)
+                val deltaDeg = GeoUtils.normalizeAngleDelta(targetBearing, headingDeg).coerceIn(-68f, 68f)
+                val turnShift = (deltaDeg / 68f) * (w * 0.34f)
+                val nearY = h * 0.94f
+                buildList {
+                    for (step in 8 downTo 0) {
+                        val t = step / 8f // 1 far, 0 near
+                        val y = nearY + (horizonY - nearY) * t
+                        val x = w * 0.5f + turnShift * t * t
+                        val hw = (w * 0.22f) * (1f - 0.78f * t)
+                        add(ProjectedSample(x, y, hw, 8.0 + t * 140.0))
+                    }
+                }
+            }
+
+            if (pathSamples.size >= 2) {
+                val leftEdge = Path()
+                val rightEdge = Path()
+                val corridor = Path()
+
+                pathSamples.forEachIndexed { idx, s ->
+                    val lx = s.x - s.halfWidthPx
+                    val rx = s.x + s.halfWidthPx
+                    if (idx == 0) {
+                        leftEdge.moveTo(lx, s.y)
+                        rightEdge.moveTo(rx, s.y)
+                        corridor.moveTo(lx, s.y)
+                    } else {
+                        leftEdge.lineTo(lx, s.y)
+                        rightEdge.lineTo(rx, s.y)
+                        corridor.lineTo(lx, s.y)
+                    }
+                }
+                for (idx in pathSamples.lastIndex downTo 0) {
+                    val s = pathSamples[idx]
+                    corridor.lineTo(s.x + s.halfWidthPx, s.y)
+                }
+                corridor.close()
+
+                val minY = pathSamples.minOf { it.y }
+                val maxY = pathSamples.maxOf { it.y }
+                drawPath(
+                    path = corridor,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            ribbonColor.copy(alpha = 0.08f),
+                            ribbonColor.copy(alpha = 0.28f),
+                            ribbonColor.copy(alpha = 0.48f),
+                        ),
+                        startY = minY,
+                        endY = maxY.coerceAtLeast(minY + 10f),
+                    ),
+                )
+
+                // Crisp road ribbon borders curving along actual streets
+                drawPath(leftEdge, color = ribbonColor.copy(alpha = 0.85f), style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(rightEdge, color = ribbonColor.copy(alpha = 0.85f), style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+                // Flowing directional chevrons oriented tangent to the real road path
+                val chevronCount = 6
+                val lastIdx = pathSamples.lastIndex
+                for (c in 0 until chevronCount) {
+                    val fracFromNear = ((c.toFloat() / chevronCount) + (flowPhase / chevronCount)) % 1f
+                    val posF = (1f - fracFromNear) * lastIdx
+                    val i0 = posF.toInt().coerceIn(0, lastIdx - 1)
+                    val i1 = (i0 + 1).coerceAtMost(lastIdx)
+                    val t = posF - i0
+                    val pFar = pathSamples[i0]
+                    val pNear = pathSamples[i1]
+                    val cx = pFar.x + (pNear.x - pFar.x) * t
+                    val cy = pFar.y + (pNear.y - pFar.y) * t
+                    val hw = (pFar.halfWidthPx + (pNear.halfWidthPx - pFar.halfWidthPx) * t) * 0.65f
+
+                    val dx = pFar.x - pNear.x
+                    val dy = pFar.y - pNear.y
+                    val len = hypot(dx, dy).coerceAtLeast(1f)
+                    val ux = dx / len
+                    val uy = dy / len
+                    val px = -uy
+                    val py = ux
+
+                    val tipLen = (hw * 0.62f).coerceIn(8f, 36f)
+                    val tipX = cx + ux * tipLen * 0.6f
+                    val tipY = cy + uy * tipLen * 0.6f
+                    val tailX = cx - ux * tipLen * 0.45f
+                    val tailY = cy - uy * tipLen * 0.45f
+
+                    val chevron = Path().apply {
+                        moveTo(tailX - px * hw, tailY - py * hw)
+                        lineTo(tipX, tipY)
+                        lineTo(tailX + px * hw, tailY + py * hw)
+                    }
+                    val alpha = (1f - fracFromNear * 0.72f).coerceIn(0.22f, 1f)
+                    val sw = (10f - fracFromNear * 6.5f).coerceIn(3f, 10f)
+                    drawPath(
+                        path = chevron,
+                        color = ribbonColor.copy(alpha = alpha * 0.38f),
+                        style = Stroke(width = sw * 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path = chevron,
+                        color = Color.White.copy(alpha = alpha * 0.94f),
+                        style = Stroke(width = sw * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+
+                // Glowing waypoint beacon at the far end of the projected street segment
+                val farEnd = pathSamples.first()
+                drawCircle(
+                    color = (if (trafficSeverity == TrafficSeverity.FREE) TrafficFreeGreen else ribbonColor).copy(alpha = 0.28f),
+                    radius = (w * 0.045f).coerceIn(14f, 34f),
+                    center = Offset(farEnd.x, farEnd.y),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.92f),
+                    radius = (w * 0.012f).coerceIn(5f, 10f),
+                    center = Offset(farEnd.x, farEnd.y),
+                )
+            }
+        } else {
+            // No route active: minimal subtle horizon crosshair instead of fake arrow
+            val cx = w * 0.5f
+            val cy = horizonY + h * 0.06f
+            val r = 18f
+            drawCircle(
+                color = RouteCyan.copy(alpha = 0.45f),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.5f),
             )
-            // Crisp white-cyan core chevron
-            drawPath(
-                path = chevron,
-                color = Color.White.copy(alpha = alpha * 0.92f),
-                style = Stroke(width = strokeW * 0.82f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
+            drawLine(RouteCyan.copy(alpha = 0.45f), Offset(cx - r * 1.5f, cy), Offset(cx - r * 0.6f, cy), 2.5f, StrokeCap.Round)
+            drawLine(RouteCyan.copy(alpha = 0.45f), Offset(cx + r * 0.6f, cy), Offset(cx + r * 1.5f, cy), 2.5f, StrokeCap.Round)
         }
 
-        // Subtle floating target marker at the far end of the route arrow
-        val targetAlpha = if (trafficSeverity == TrafficSeverity.FREE) 0.9f else 0.95f
-        drawCircle(
-            color = (if (trafficSeverity == TrafficSeverity.FREE) TrafficFreeGreen else ribbonColor).copy(alpha = 0.25f),
-            radius = w * 0.065f,
-            center = Offset(horizonCenterX, horizonY),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = targetAlpha),
-            radius = w * 0.016f,
-            center = Offset(horizonCenterX, horizonY),
-        )
-
-        // Subtle road-sign scanner viewfinder brackets in upper-right / upper zone
+        // Scanner brackets when analyzing a frame for road signs / traffic lights
         if (isScanning) {
             val scanTop = h * 0.16f
-            val scanBottom = h * 0.50f
+            val scanBottom = h * 0.52f
             val scanLeft = w * 0.12f
             val scanRight = w * 0.88f
-            val len = w * 0.07f
+            val len = minOf(w, h) * 0.07f
             val c = RouteCyan.copy(alpha = 0.88f)
             val sw = 5f
-            // TL
             drawLine(c, Offset(scanLeft, scanTop), Offset(scanLeft + len, scanTop), sw, StrokeCap.Round)
             drawLine(c, Offset(scanLeft, scanTop), Offset(scanLeft, scanTop + len), sw, StrokeCap.Round)
-            // TR
             drawLine(c, Offset(scanRight, scanTop), Offset(scanRight - len, scanTop), sw, StrokeCap.Round)
             drawLine(c, Offset(scanRight, scanTop), Offset(scanRight, scanTop + len), sw, StrokeCap.Round)
-            // BL
             drawLine(c, Offset(scanLeft, scanBottom), Offset(scanLeft + len, scanBottom), sw, StrokeCap.Round)
             drawLine(c, Offset(scanLeft, scanBottom), Offset(scanLeft, scanBottom - len), sw, StrokeCap.Round)
-            // BR
             drawLine(c, Offset(scanRight, scanBottom), Offset(scanRight - len, scanBottom), sw, StrokeCap.Round)
             drawLine(c, Offset(scanRight, scanBottom), Offset(scanRight, scanBottom - len), sw, StrokeCap.Round)
-            // Animated scan line
             val scanY = scanTop + (scanBottom - scanTop) * flowPhase
             drawLine(
                 brush = Brush.horizontalGradient(

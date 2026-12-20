@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,12 +36,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAlert
+import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
@@ -138,11 +143,16 @@ fun MapScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        // Full-bleed free-pannable interactive traffic map with alternatives & moving jam car icons
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        val topMaxWidth = if (isLandscape) 460.dp else 600.dp
+        val topAlign = if (isLandscape) Alignment.TopStart else Alignment.TopCenter
+
+        // Full-bleed free-pannable interactive traffic map (only selected route when others are hidden)
         TrafficMapView(
             route = state.route,
             alternativeRoutes = state.alternativeRoutes,
+            showAlternatives = state.showAlternativesOnMap,
             jamCars = state.jamCars,
             showTrafficCars = state.settings.showTrafficCars,
             userPosition = state.userPosition,
@@ -163,19 +173,18 @@ fun MapScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
-                .align(Alignment.TopCenter)
+                .widthIn(max = topMaxWidth)
+                .align(topAlign)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp),
         ) {
-            if (state.isNavigating) {
+            if (state.isNavigating && state.route != null) {
                 ManeuverTopBanner(
                     maneuver = state.nextManeuver,
                     distanceMeters = state.distanceToManeuverMeters,
                 )
             } else {
-                // Quick address search pill when planning/comparing routes
                 Surface(
                     onClick = { showSearchSheet = true },
                     modifier = Modifier
@@ -189,9 +198,9 @@ fun MapScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 10.dp else 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
@@ -207,11 +216,57 @@ fun MapScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = "Изменить",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = RouteCyan,
-                        )
+                        if (state.route != null) {
+                            IconButton(
+                                onClick = viewModel::clearActiveRoute,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("clear_active_route_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Сбросить маршрут",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Поиск",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = RouteCyan,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Route error feedback banner (e.g., offline / address not found)
+            AnimatedVisibility(visible = state.routeError != null && !showSearchSheet) {
+                state.routeError?.let { err ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CockpitSurface.copy(alpha = 0.96f),
+                        border = BorderStroke(1.2.dp, TrafficHeavyRed.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = TrafficHeavyRed, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TrafficHeavyRed,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = viewModel::clearRouteError) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = TrafficHeavyRed, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -221,11 +276,15 @@ fun MapScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TrafficJamChip(
-                    trafficScore = state.route?.trafficScore ?: 5,
-                    nextJam = state.nextJamAhead,
-                    totalJamCars = if (state.settings.showTrafficCars) state.totalJamCarsCount else 0,
-                )
+                if (state.route != null) {
+                    TrafficJamChip(
+                        trafficScore = state.route.trafficScore,
+                        nextJam = state.nextJamAhead,
+                        totalJamCars = if (state.settings.showTrafficCars) state.totalJamCarsCount else 0,
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
 
                 val badgeColor = when {
                     state.isNavigating -> RouteCyan
@@ -252,7 +311,7 @@ fun MapScreen(
                             text = when {
                                 state.isNavigating -> stringResource(R.string.label_nav_active)
                                 state.hasGpsFix -> stringResource(R.string.label_gps_live)
-                                else -> "ОБЗОР КАРТЫ"
+                                else -> "ОЖИДАНИЕ GPS"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
@@ -276,7 +335,7 @@ fun MapScreen(
                 }
             }
 
-            // Traffic Light Alert Banner if recently recognized
+            // Traffic Light Alert Banner
             AnimatedVisibility(
                 visible = state.activeTrafficLight != null,
                 enter = slideInVertically { -it } + fadeIn(),
@@ -290,7 +349,7 @@ fun MapScreen(
                 }
             }
 
-            // Road Sign Alert Banner if recently recognized
+            // Road Sign Alert Banner
             AnimatedVisibility(
                 visible = state.activeWarningSign != null,
                 enter = slideInVertically { -it } + fadeIn(),
@@ -307,108 +366,127 @@ fun MapScreen(
         }
 
         // Right-side floating control rail (strictly 48dp+ touch targets)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp, top = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            MapControlButton(
-                onClick = { showAddEventSheet = true },
-                icon = Icons.Rounded.AddAlert,
-                contentDescription = stringResource(R.string.cd_add_road_event),
-                active = false,
-                testTag = "add_road_event_button",
-            )
-            MapControlButton(
-                onClick = viewModel::toggleTrafficCars,
-                icon = Icons.Rounded.DirectionsCar,
-                contentDescription = stringResource(R.string.cd_toggle_traffic_cars),
-                active = state.settings.showTrafficCars,
-                testTag = "toggle_traffic_cars_button",
-            )
-            MapControlButton(
-                onClick = viewModel::fitWholeRoute,
-                icon = Icons.Rounded.ZoomOutMap,
-                contentDescription = stringResource(R.string.cd_fit_route),
-                active = false,
-                testTag = "fit_route_button",
-            )
-            MapControlButton(
-                onClick = viewModel::triggerRecenter,
-                icon = Icons.Rounded.MyLocation,
-                contentDescription = stringResource(R.string.cd_recenter_map),
-                active = state.isFollowingUser,
-                testTag = "recenter_map_button",
-            )
-            MapControlButton(
-                onClick = viewModel::toggleDarkMap,
-                icon = if (state.settings.darkMapEnabled) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                contentDescription = stringResource(R.string.cd_map_style),
-                active = false,
-                testTag = "toggle_map_style_button",
-            )
-            MapControlButton(
-                onClick = viewModel::toggleVoiceAlerts,
-                icon = if (state.settings.voiceAlertsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
-                contentDescription = stringResource(R.string.cd_voice_toggle),
-                active = state.settings.voiceAlertsEnabled,
-                testTag = "toggle_voice_button",
-            )
+        if (isLandscape) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(end = 12.dp, top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MapControlButton(
+                    onClick = { showAddEventSheet = true },
+                    icon = Icons.Rounded.AddAlert,
+                    contentDescription = stringResource(R.string.cd_add_road_event),
+                    active = false,
+                    testTag = "add_road_event_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleTrafficCars,
+                    icon = Icons.Rounded.DirectionsCar,
+                    contentDescription = stringResource(R.string.cd_toggle_traffic_cars),
+                    active = state.settings.showTrafficCars,
+                    testTag = "toggle_traffic_cars_button",
+                )
+                if (state.route != null) {
+                    MapControlButton(
+                        onClick = viewModel::fitWholeRoute,
+                        icon = Icons.Rounded.ZoomOutMap,
+                        contentDescription = stringResource(R.string.cd_fit_route),
+                        active = false,
+                        testTag = "fit_route_button",
+                    )
+                }
+                MapControlButton(
+                    onClick = viewModel::triggerRecenter,
+                    icon = Icons.Rounded.MyLocation,
+                    contentDescription = stringResource(R.string.cd_recenter_map),
+                    active = state.isFollowingUser,
+                    testTag = "recenter_map_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleDarkMap,
+                    icon = if (state.settings.darkMapEnabled) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = stringResource(R.string.cd_map_style),
+                    active = false,
+                    testTag = "toggle_map_style_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleVoiceAlerts,
+                    icon = if (state.settings.voiceAlertsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                    contentDescription = stringResource(R.string.cd_voice_toggle),
+                    active = state.settings.voiceAlertsEnabled,
+                    testTag = "toggle_voice_button",
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp, top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                MapControlButton(
+                    onClick = { showAddEventSheet = true },
+                    icon = Icons.Rounded.AddAlert,
+                    contentDescription = stringResource(R.string.cd_add_road_event),
+                    active = false,
+                    testTag = "add_road_event_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleTrafficCars,
+                    icon = Icons.Rounded.DirectionsCar,
+                    contentDescription = stringResource(R.string.cd_toggle_traffic_cars),
+                    active = state.settings.showTrafficCars,
+                    testTag = "toggle_traffic_cars_button",
+                )
+                if (state.route != null) {
+                    MapControlButton(
+                        onClick = viewModel::fitWholeRoute,
+                        icon = Icons.Rounded.ZoomOutMap,
+                        contentDescription = stringResource(R.string.cd_fit_route),
+                        active = false,
+                        testTag = "fit_route_button",
+                    )
+                }
+                MapControlButton(
+                    onClick = viewModel::triggerRecenter,
+                    icon = Icons.Rounded.MyLocation,
+                    contentDescription = stringResource(R.string.cd_recenter_map),
+                    active = state.isFollowingUser,
+                    testTag = "recenter_map_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleDarkMap,
+                    icon = if (state.settings.darkMapEnabled) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = stringResource(R.string.cd_map_style),
+                    active = false,
+                    testTag = "toggle_map_style_button",
+                )
+                MapControlButton(
+                    onClick = viewModel::toggleVoiceAlerts,
+                    icon = if (state.settings.voiceAlertsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                    contentDescription = stringResource(R.string.cd_voice_toggle),
+                    active = state.settings.voiceAlertsEnabled,
+                    testTag = "toggle_voice_button",
+                )
+            }
         }
 
-        // Bottom HUD Dock: Speedometer + AR Launch Pill + Alternative Route Cards + "Поехали" Bar
+        // Bottom HUD Dock (responsive for both portrait and landscape)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
+                .widthIn(max = if (isLandscape) 860.dp else 600.dp)
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 14.dp, vertical = if (isLandscape) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+            // Multiple Route Options Selector (visible while comparing; choosing a route hides others!)
+            AnimatedVisibility(
+                visible = !state.isNavigating && state.alternativeRoutes.size > 1 && state.showAlternativesOnMap,
             ) {
-                SpeedometerBadge(
-                    speedKmh = state.speedKmh,
-                    speedLimitKmh = state.activeSpeedLimitKmh,
-                    isOverspeeding = state.isOverspeeding,
-                )
-
-                Surface(
-                    onClick = onOpenArCamera,
-                    modifier = Modifier.testTag("open_ar_camera_button"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = CockpitSurface.copy(alpha = 0.94f),
-                    border = BorderStroke(1.5.dp, RouteCyan.copy(alpha = 0.85f)),
-                    shadowElevation = 6.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
-                            contentDescription = stringResource(R.string.cd_switch_to_ar),
-                            tint = RouteCyan,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "AR-камера",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = RouteCyan,
-                        )
-                    }
-                }
-            }
-
-            // Multiple Route Options Selector (suggest fastest & avoid-jams routes before tapping "Поехали")
-            AnimatedVisibility(visible = !state.isNavigating && state.alternativeRoutes.size > 1) {
                 val fastestMinutes = state.alternativeRoutes.minOfOrNull { it.estimatedMinutes } ?: 0
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -423,106 +501,134 @@ fun MapScreen(
                             route = option,
                             selected = isSelected,
                             deltaMinutes = deltaMin,
-                            onClick = { viewModel.selectRoute(option) },
+                            onClick = { viewModel.selectRoute(option, hideOthers = true) },
                         )
                     }
                 }
             }
 
-            // Route ETA & "Поехали" / "Завершить" Bar
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = CockpitSurface.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.85f)),
-                tonalElevation = 8.dp,
-            ) {
+            if (isLandscape) {
+                // Horizontal cockpit bottom bar: Speedometer + Route Dock + AR button side by side
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { showSearchSheet = true },
+                    SpeedometerBadge(
+                        speedKmh = state.speedKmh,
+                        speedLimitKmh = state.activeSpeedLimitKmh,
+                        isOverspeeding = state.isOverspeeding,
+                        modifier = Modifier.testTag("speedometer_badge"),
+                    )
+
+                    RouteActionDock(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenSearch = { showSearchSheet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Surface(
+                        onClick = onOpenArCamera,
+                        modifier = Modifier.testTag("open_ar_camera_button"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = CockpitSurface.copy(alpha = 0.94f),
+                        border = BorderStroke(1.5.dp, RouteCyan.copy(alpha = 0.85f)),
+                        shadowElevation = 6.dp,
                     ) {
                         Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "${state.remainingMinutes} мин",
-                                fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 23.sp,
-                                color = if (state.route?.isFastest == true) TrafficFreeGreen else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.alignByBaseline(),
-                            )
-                            Text(
-                                text = GeoUtils.formatDistanceRu(state.remainingDistanceMeters),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.alignByBaseline(),
-                            )
-                        }
-                        Text(
-                            text = state.route?.let { "${it.routeTag} · ${it.destinationName}" } ?: "Выберите маршрут",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    if (state.isLoadingRoute) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            color = RouteCyan,
-                            strokeWidth = 2.5.dp,
-                        )
-                    } else {
-                        Button(
-                            onClick = {
-                                if (state.isNavigating) {
-                                    viewModel.stopNavigation()
-                                } else {
-                                    viewModel.startNavigation()
-                                }
-                            },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("go_navigation_button"),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isNavigating) TrafficHeavyRed else RouteCyan,
-                                contentColor = if (state.isNavigating) MaterialTheme.colorScheme.onError else OnRouteCyan,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                imageVector = if (state.isNavigating) Icons.Rounded.Close else Icons.Rounded.Navigation,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = stringResource(R.string.cd_switch_to_ar),
+                                tint = RouteCyan,
+                                modifier = Modifier.size(20.dp),
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (state.isNavigating) {
-                                    stringResource(R.string.label_stop_nav)
-                                } else {
-                                    stringResource(R.string.label_go)
-                                },
+                                text = "AR",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1,
+                                color = RouteCyan,
                             )
                         }
                     }
                 }
+            } else {
+                // Portrait cockpit bottom dock
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    SpeedometerBadge(
+                        speedKmh = state.speedKmh,
+                        speedLimitKmh = state.activeSpeedLimitKmh,
+                        isOverspeeding = state.isOverspeeding,
+                        modifier = Modifier.testTag("speedometer_badge"),
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!state.isNavigating && state.alternativeRoutes.size > 1 && !state.showAlternativesOnMap) {
+                            Surface(
+                                onClick = viewModel::toggleShowAlternativesOnMap,
+                                shape = RoundedCornerShape(20.dp),
+                                color = CockpitSurface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, CockpitOutline),
+                                modifier = Modifier.testTag("show_alternatives_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Rounded.AltRoute, contentDescription = null, tint = RouteCyan, modifier = Modifier.size(18.dp))
+                                    Text("Варианты", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = onOpenArCamera,
+                            modifier = Modifier.testTag("open_ar_camera_button"),
+                            shape = RoundedCornerShape(24.dp),
+                            color = CockpitSurface.copy(alpha = 0.94f),
+                            border = BorderStroke(1.5.dp, RouteCyan.copy(alpha = 0.85f)),
+                            shadowElevation = 6.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = stringResource(R.string.cd_switch_to_ar),
+                                    tint = RouteCyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "AR-камера",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RouteCyan,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                RouteActionDock(
+                    state = state,
+                    viewModel = viewModel,
+                    onOpenSearch = { showSearchSheet = true },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -596,64 +702,85 @@ fun MapScreen(
                 }
 
                 Text(
-                    text = "Популярные направления",
+                    text = "Сохранённые маршруты",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
 
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.presets, key = { it.id }) { preset ->
-                        Surface(
-                            onClick = {
-                                viewModel.loadPresetRoute(preset)
-                                showSearchSheet = false
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            color = CockpitSurfaceHigh,
-                            border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("preset_${preset.id}"),
-                        ) {
-                            Row(
+                if (state.savedDestinations.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = CockpitSurfaceHigh,
+                        border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Здесь будут сохраняться только маршруты, которые вы введёте сами.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.savedDestinations, key = { it.id }) { saved ->
+                            Surface(
+                                onClick = {
+                                    viewModel.buildRouteToSaved(saved)
+                                    showSearchSheet = false
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = CockpitSurfaceHigh,
+                                border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .testTag("saved_dest_${saved.id}"),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = preset.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = preset.subtitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                val scoreColor = if (preset.expectedTrafficScore >= 7) {
-                                    TrafficHeavyRed
-                                } else {
-                                    TrafficModerateAmber
-                                }
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .background(scoreColor.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text(
-                                        text = "${preset.expectedTrafficScore} б.",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = scoreColor,
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = RouteCyan,
+                                        modifier = Modifier.size(20.dp),
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = saved.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (saved.query.isNotBlank() && !saved.query.equals(saved.displayName, ignoreCase = true)) {
+                                            Text(
+                                                text = saved.query,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.removeSavedDestination(saved.id) },
+                                        modifier = Modifier.testTag("delete_saved_dest_${saved.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Удалить маршрут",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -670,6 +797,159 @@ fun MapScreen(
                 viewModel.addRoadEvent(type, speedLimitKmh, note, useMapCenter)
             },
         )
+    }
+}
+
+@Composable
+private fun RouteActionDock(
+    state: NavigatorUiState,
+    viewModel: NavigatorViewModel,
+    onOpenSearch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = CockpitSurface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, CockpitOutline.copy(alpha = 0.85f)),
+        tonalElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (state.route != null) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenSearch),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${state.remainingMinutes} мин",
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 23.sp,
+                            color = if (state.route.isFastest) TrafficFreeGreen else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.alignByBaseline(),
+                        )
+                        Text(
+                            text = GeoUtils.formatDistanceRu(state.remainingDistanceMeters),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.alignByBaseline(),
+                        )
+                    }
+                    Text(
+                        text = "${state.route.routeTag} · ${state.route.destinationName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                if (state.isLoadingRoute) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        color = RouteCyan,
+                        strokeWidth = 2.5.dp,
+                    )
+                } else {
+                    Button(
+                        onClick = {
+                            if (state.isNavigating) {
+                                viewModel.stopNavigation()
+                            } else {
+                                viewModel.startNavigation()
+                            }
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("go_navigation_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.isNavigating) TrafficHeavyRed else RouteCyan,
+                            contentColor = if (state.isNavigating) MaterialTheme.colorScheme.onError else OnRouteCyan,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.isNavigating) Icons.Rounded.Close else Icons.Rounded.Navigation,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.isNavigating) {
+                                stringResource(R.string.label_stop_nav)
+                            } else {
+                                stringResource(R.string.label_go)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenSearch),
+                ) {
+                    Text(
+                        text = "Свободная поездка",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = if (state.isLoadingRoute) "Строим маршрут по дорогам..." else "Введите адрес назначения",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                if (state.isLoadingRoute) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        color = RouteCyan,
+                        strokeWidth = 2.5.dp,
+                    )
+                } else {
+                    Button(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("empty_search_route_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RouteCyan,
+                            contentColor = OnRouteCyan,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Маршрут", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
