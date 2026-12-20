@@ -873,7 +873,9 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val result = updateRepo.checkLatestRelease()
             _uiState.update { state ->
+                val prevVersion = (state.updateCheckState as? UpdateCheckState.UpdateAvailable)?.latestVersion
                 val isNewAlert = result is UpdateCheckState.UpdateAvailable
+                val isDifferentVersion = result is UpdateCheckState.UpdateAvailable && result.latestVersion != prevVersion
                 // On silent startup check, ignore transient network errors so user isn't bothered
                 val nextCheckState = if (silent && result is UpdateCheckState.Error) {
                     state.updateCheckState
@@ -882,7 +884,7 @@ class NavigatorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 state.copy(
                     updateCheckState = nextCheckState,
-                    isUpdateBannerDismissed = if (isNewAlert && !silent) false else state.isUpdateBannerDismissed,
+                    isUpdateBannerDismissed = if (isNewAlert && (!silent || isDifferentVersion)) false else state.isUpdateBannerDismissed,
                 )
             }
         }

@@ -94,3 +94,4 @@ jobs:
         with:
           files: app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: true
+          prerelease: false

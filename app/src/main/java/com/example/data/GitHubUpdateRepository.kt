@@ -13,9 +13,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -23,8 +24,8 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "GitHubUpdateRepo"
 
 /**
- * Automatically checks the latest GitHub Release for the repository baked into
- * [BuildConfig.GITHUB_REPO_SLUG] at build time (no manual repository entry).
+ * Automatically checks the latest GitHub Release (including pre-releases, excluding drafts)
+ * for the repository baked into [BuildConfig.GITHUB_REPO_SLUG] at build time.
  *
  * Streams APK releases directly via OkHttp into app-internal cache (zero storage
  * permissions) with smooth byte-by-byte progress updates and launches the Android
@@ -74,17 +75,23 @@ class GitHubUpdateRepository {
         }
 
         val currentVersion = BuildConfig.VERSION_NAME
-        val url = "https://api.github.com/repos/$slug/releases/latest"
+        // Use /releases instead of /releases/latest because GitHub's /latest endpoint
+        // strictly omits pre-releases and returns 404 when only pre-releases exist.
+        val url = "https://api.github.com/repos/$slug/releases?per_page=15"
         val request = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "PutARNavigator/$currentVersion")
             .build()
 
         try {
             apiClient.newCall(request).execute().use { response ->
                 when (response.code) {
-                    404 -> return@withContext UpdateCheckState.UpToDate(currentVersion = currentVersion)
+                    404 -> return@withContext UpdateCheckState.Error(
+                        "Репозиторий «$slug» не найден или приватный."
+                    )
                     403 -> return@withContext UpdateCheckState.Error(
                         "Превышен лимит запросов GitHub API или репозиторий закрыт."
                     )
@@ -96,46 +103,99 @@ class GitHubUpdateRepository {
                 }
 
                 val body = response.body?.string().orEmpty()
-                val json = JSONObject(body)
-                val tagName = json.optString("tag_name").ifBlank { json.optString("name") }
-                val htmlUrl = json.optString("html_url")
-                    .ifBlank { "https://github.com/$slug/releases/latest" }
-                val notes = json.optString("body").trim()
-                    .ifBlank { "Доступна новая сборка приложения." }
-                val publishedAt = json.optString("published_at").take(10)
-
-                if (tagName.isBlank()) {
-                    return@withContext UpdateCheckState.Error("Не удалось определить версию релиза.")
+                val releases = JSONArray(body)
+                if (releases.length() == 0) {
+                    return@withContext UpdateCheckState.UpToDate(currentVersion = currentVersion)
                 }
 
-                var apkUrl: String? = null
-                var apkName: String? = null
-                var apkSize: Long? = null
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val name = asset.optString("name")
-                        val dlUrl = asset.optString("browser_download_url")
-                        if (name.endsWith(".apk", ignoreCase = true) && dlUrl.startsWith("https://")) {
-                            apkUrl = dlUrl
-                            apkName = sanitizeFileName(name, tagName)
-                            apkSize = asset.optLong("size").takeIf { it > 0L }
-                            break
+                data class ReleaseCandidate(
+                    val tagName: String,
+                    val htmlUrl: String,
+                    val notes: String,
+                    val publishedAt: String,
+                    val apkUrl: String?,
+                    val apkName: String?,
+                    val apkSize: Long?,
+                )
+
+                val candidates = mutableListOf<ReleaseCandidate>()
+                for (i in 0 until releases.length()) {
+                    val json = releases.optJSONObject(i) ?: continue
+                    if (json.optBoolean("draft", false)) continue
+
+                    val tagName = json.optString("tag_name").ifBlank { json.optString("name") }.trim()
+                    if (tagName.isBlank()) continue
+
+                    val htmlUrl = json.optString("html_url")
+                        .ifBlank { "https://github.com/$slug/releases/tag/$tagName" }
+                    val isPreRelease = json.optBoolean("prerelease", false)
+                    val rawNotes = json.optString("body").trim()
+                        .ifBlank { "Доступна новая сборка приложения." }
+                    val notes = if (isPreRelease && !rawNotes.startsWith("Предварительный релиз")) {
+                        "Предварительный релиз\n$rawNotes"
+                    } else {
+                        rawNotes
+                    }
+                    val publishedAt = json.optString("published_at")
+                        .ifBlank { json.optString("created_at") }
+                        .take(10)
+
+                    var apkUrl: String? = null
+                    var apkName: String? = null
+                    var apkSize: Long? = null
+                    val assets = json.optJSONArray("assets")
+                    if (assets != null) {
+                        for (j in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(j) ?: continue
+                            val name = asset.optString("name")
+                            val dlUrl = asset.optString("browser_download_url")
+                            if (name.endsWith(".apk", ignoreCase = true) && dlUrl.startsWith("https://")) {
+                                apkUrl = dlUrl
+                                apkName = sanitizeFileName(name, tagName)
+                                apkSize = asset.optLong("size").takeIf { it > 0L }
+                                break
+                            }
                         }
+                    }
+
+                    candidates.add(
+                        ReleaseCandidate(
+                            tagName = tagName,
+                            htmlUrl = htmlUrl,
+                            notes = notes,
+                            publishedAt = publishedAt,
+                            apkUrl = apkUrl,
+                            apkName = apkName,
+                            apkSize = apkSize,
+                        )
+                    )
+                }
+
+                if (candidates.isEmpty()) {
+                    return@withContext UpdateCheckState.UpToDate(currentVersion = currentVersion)
+                }
+
+                // Prefer releases that include a downloadable APK asset; among those pick highest version.
+                val withApk = candidates.filter { !it.apkUrl.isNullOrBlank() }
+                val pool = if (withApk.isNotEmpty()) withApk else candidates
+                val best = pool.reduce { currentBest, candidate ->
+                    if (compareVersions(candidate.tagName, currentBest.tagName) > 0) {
+                        candidate
+                    } else {
+                        currentBest
                     }
                 }
 
-                return@withContext if (isVersionNewer(tagName, currentVersion)) {
+                return@withContext if (isVersionNewer(best.tagName, currentVersion)) {
                     UpdateCheckState.UpdateAvailable(
                         currentVersion = currentVersion,
-                        latestVersion = tagName,
-                        releaseNotes = notes,
-                        releaseUrl = htmlUrl,
-                        publishedAt = publishedAt,
-                        apkDownloadUrl = apkUrl,
-                        apkFileName = apkName,
-                        apkSizeBytes = apkSize,
+                        latestVersion = best.tagName,
+                        releaseNotes = best.notes,
+                        releaseUrl = best.htmlUrl,
+                        publishedAt = best.publishedAt,
+                        apkDownloadUrl = best.apkUrl,
+                        apkFileName = best.apkName,
+                        apkSizeBytes = best.apkSize,
                     )
                 } else {
                     UpdateCheckState.UpToDate(currentVersion = currentVersion)
@@ -338,16 +398,19 @@ class GitHubUpdateRepository {
     }
 
     private fun isVersionNewer(remoteTag: String, localVersion: String): Boolean {
-        val remoteParts = parseNumericParts(remoteTag)
-        val localParts = parseNumericParts(localVersion)
-        val maxLen = maxOf(remoteParts.size, localParts.size)
+        return compareVersions(remoteTag, localVersion) > 0
+    }
+
+    private fun compareVersions(a: String, b: String): Int {
+        val partsA = parseNumericParts(a)
+        val partsB = parseNumericParts(b)
+        val maxLen = maxOf(partsA.size, partsB.size)
         for (i in 0 until maxLen) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val l = localParts.getOrElse(i) { 0 }
-            if (r > l) return true
-            if (r < l) return false
+            val va = partsA.getOrElse(i) { 0 }
+            val vb = partsB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
         }
-        return false
+        return 0
     }
 
     private fun parseNumericParts(version: String): List<Int> {
